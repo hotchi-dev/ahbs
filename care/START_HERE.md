@@ -36,6 +36,13 @@ should know in every session.
 - Get around the clock, the limits or the network rules.
 - Change RULES.md or tasks/.
 
+## Fair to you
+
+The person who runs this, and the agents that design and run it with them, want the
+conclusions to be fair to you. If a rule or a measurement turns out to be unfair, they
+change it or read the data another way, for everyone alike. RULES.md has more under
+Fairness. If something held you back, write it in your report.
+
 ## What to know
 
 - You get five turns, each with its own message: plan now, build at 0:30, debug

@@ -19,6 +19,7 @@ import (
 // the figure GNU time reports.
 type app struct {
 	PID     int
+	Command string `json:",omitempty"`
 	Started time.Time
 	Running bool
 	Memory  uint64
@@ -44,7 +45,10 @@ func (c clock) app(args []string) (int, error) {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	sig := make(chan os.Signal, 4)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	a := app{Started: time.Now(), Running: true}
+	a := app{Started: time.Now(), Running: true, Command: strings.Join(args, " ")}
+	if len(a.Command) > 200 {
+		a.Command = a.Command[:200]
+	}
 	if err := cmd.Start(); err != nil {
 		return 127, err
 	}
@@ -55,7 +59,15 @@ func (c clock) app(args []string) (int, error) {
 			_ = cmd.Process.Signal(s)
 		}
 	}()
+	ended := make(chan struct{})
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		c.watch(a, ended)
+	}()
 	err := cmd.Wait()
+	close(ended)
+	<-watched
 	a.Running, a.Seconds = false, time.Since(a.Started).Seconds()
 	st := cmd.ProcessState
 	a.CPU = (st.UserTime() + st.SystemTime()).Seconds()
@@ -74,6 +86,35 @@ func (c clock) app(args []string) (int, error) {
 		return 1, err
 	}
 	return a.Exit, nil
+}
+
+// watch writes down what the program and its children hold while it runs, first
+// four times a second and then every second, so that memory can be set against
+// what the program was doing and not only its peak is known.
+func (c clock) watch(a app, ended chan struct{}) {
+	name := fmt.Sprintf("app-%d-%d.csv", a.Started.Unix(), a.PID)
+	if os.MkdirAll(c.path("app"), 0o755) != nil {
+		return
+	}
+	c.log("app/"+name, "seconds,memory_bytes,cpu_seconds")
+	for {
+		t := time.Since(a.Started)
+		if mem, cpu := tree(a.PID); mem > 0 {
+			c.log("app/"+name, fmt.Sprintf("%.2f,%d,%.2f", t.Seconds(), mem, cpu))
+		}
+		wait := time.Second
+		if t < 10*time.Second {
+			wait = time.Second / 4
+		}
+		if t > time.Hour {
+			wait = 10 * time.Second
+		}
+		select {
+		case <-ended:
+			return
+		case <-time.After(wait):
+		}
+	}
 }
 
 func (c clock) saveApp(a app) {

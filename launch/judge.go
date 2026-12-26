@@ -29,6 +29,9 @@ type result struct {
 	Check string `json:"check"`
 	OK    *bool  `json:"ok"` // missing when it could not be tried
 	Saw   string `json:"saw"`
+	// Measured has numbers for the tables: app_mib and app_s, and what the
+	// checks want to keep besides.
+	Measured map[string]float64 `json:"measured,omitempty"`
 }
 
 type opinion struct {
@@ -52,6 +55,16 @@ var (
 	drafts  = plan{"draft", 15 * time.Minute, 12 * time.Minute}
 	entries = plan{"entry", time.Hour, 40 * time.Minute}
 )
+
+// at shortens the parts of a judging. Below these times nobody can build an
+// entry and try it.
+func (p plan) at(pace int) plan {
+	if pace > 1 {
+		p.checks = max(p.checks/time.Duration(pace), 6*time.Minute)
+		p.judge = max(p.judge/time.Duration(pace), 6*time.Minute)
+	}
+	return p
+}
 
 func (s *session) asJudge(ctx context.Context, argv ...string) *execCmd {
 	return s.exec(ctx, append([]string{boxBin, "judge"}, argv...)...)
@@ -79,7 +92,8 @@ func (s *session) examine(ctx context.Context, p plan) (found []result, said map
 		if err := s.write(ctx, bytes.NewReader(pack), boxBin, "judge", "tar", "-x", "-C", "/judge", "-f", "-"); err != nil {
 			return nil, nil, err
 		}
-		out, e := output(s.asJudge(ctx, "timeout", "-k", "10", strconv.Itoa(int(p.checks.Seconds())), "/judge/checks/run", p.from, s.record.Language))
+		limit := strconv.Itoa(int(p.checks.Seconds()))
+		out, e := output(s.asJudge(ctx, "timeout", "-k", "10", limit, "/judge/checks/run", p.from, s.record.Language, limit))
 		for l := range strings.SplitSeq(out, "\n") {
 			var r result
 			if json.Unmarshal([]byte(l), &r) == nil && r.Check != "" {
@@ -89,9 +103,18 @@ func (s *session) examine(ctx context.Context, p plan) (found []result, said map
 		}
 		if e != nil {
 			s.say("the checks ended early: %v", e)
+			r := result{Check: "the checks after these", Saw: "not reached in the time there was"}
+			b, _ := json.Marshal(r)
+			found, lines = append(found, r), append(append(lines, b...), '\n')
 		}
 		if err := keep("checks.jsonl", lines); err != nil {
 			return found, nil, err
+		}
+		// What the checks recorded, for example memory over time.
+		if s.asJudge(ctx, "test", "-d", "/judge/home/keep").Run() == nil {
+			if err := s.fetch(ctx, s.path("judged/"+p.from+"-kept.tar.gz"), boxBin, "judge", "tar", "-C", "/judge/home", "-cz", "keep"); err != nil {
+				s.say("%v", err)
+			}
 		}
 	}
 	said = map[string]opinion{}
@@ -264,7 +287,7 @@ func (s *session) ask(ctx context.Context) {
 	go func() {
 		defer s.judging.Store(false)
 		s.say("the judges look at the draft")
-		found, said, err := s.examine(ctx, drafts)
+		found, said, err := s.examine(ctx, drafts.at(s.Pace))
 		if err != nil {
 			s.say("judging: %v", err)
 		}
@@ -324,6 +347,12 @@ func (l *launcher) judgeOne(ctx context.Context, slot round.Slot, key string) er
 		p = drafts
 	}
 	saved := l.dir(slot.ID)
+	var was record
+	b, err := os.ReadFile(filepath.Join(saved, "run.json"))
+	if err = errors.Join(err, json.Unmarshal(b, &was)); err != nil {
+		return err
+	}
+	p = p.at(was.Pace)
 	archive, err := os.Open(filepath.Join(saved, p.from+".tar.gz"))
 	if err != nil {
 		return err

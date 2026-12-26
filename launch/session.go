@@ -37,6 +37,7 @@ type record struct {
 	ID, Node, Sandbox, Image, Commit        string
 	Task, Language, Model, Provider, Effort string
 	Repeat, Wave                            int
+	Pace                                    int        `json:",omitempty"` // every time is divided by it
 	Status                                  string     // starting, running, saving, done
 	Thread                                  string     `json:",omitempty"`
 	Sent                                    *time.Time `json:",omitempty"` // the prompt, by this computer's clock
@@ -68,10 +69,10 @@ type session struct {
 	quiet    int                // looks in a row that found nothing running
 	gate     *gate
 	turns    []turn
+	times    round.Schedule
 	judging  atomic.Bool // under way
 	calls    int         // times the judges were called
 	dismiss  context.CancelFunc
-	grace    time.Duration // from a turn's limit until it is ended
 }
 
 func (l *launcher) dir(id string) string { return filepath.Join(l.results, "sessions", id) }
@@ -148,7 +149,11 @@ func (l *launcher) session(ctx context.Context, slot round.Slot, key string, emp
 		}
 		s.record = record{ID: slot.ID, Node: slot.On.Name, Sandbox: slot.On.Sandbox, Image: tag, Commit: commit, Task: slot.Program.ID, Language: slot.Language,
 			Model: slot.Model.ID, Provider: slot.Model.Provider, Effort: slot.Model.Effort, Repeat: slot.Repeat, Wave: slot.Wave}
+		if l.pace > 1 {
+			s.Pace = l.pace
+		}
 	}
+	s.times = round.At(s.Pace)
 	s.gate, err = newGate(l.Launch.Models, key, l.Helpers[slot.Model.Short], l.Launch.DenyHosts, s.dir)
 	if err == nil && len(l.Launch.Judges.Models) > 0 {
 		if err = os.MkdirAll(s.path("judged"), 0o700); err == nil {
@@ -220,7 +225,7 @@ func (s *session) begin(ctx context.Context, text string, budget time.Duration) 
 	}
 	// From here on a restarted launcher must look for the thread before it
 	// throws anything away. box knows that the session has started.
-	st, err := s.ctl(ctx, fmt.Sprintf("start?budget=%s", budget))
+	st, err := s.ctl(ctx, fmt.Sprintf("start?budget=%s&pace=%d", budget, s.Pace))
 	if err != nil {
 		return err
 	}
@@ -433,7 +438,7 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 				if err := s.fetch(ctx, s.path("draft.tar.gz"), "cat", "/var/ahbs/draft.tar.gz"); err != nil {
 					s.say("%v", err)
 				} else {
-					s.say("the draft is ready for the judges, who have %s: %s", round.Judging, s.path("draft.tar.gz"))
+					s.say("the draft is ready for the judges, who have %s: %s", s.times.Judging, s.path("draft.tar.gz"))
 				}
 			}()
 		}
@@ -566,7 +571,7 @@ func (s *session) step(ctx context.Context, st boxState, t thread) (done string,
 
 // turn lets the lead's time run in this turn. Asking again changes nothing.
 func (s *session) turn(ctx context.Context, n int) (boxState, error) {
-	return s.ctl(ctx, fmt.Sprintf("turn?n=%d&max=%s&grace=%s", n, s.turns[n-1].Max, s.grace))
+	return s.ctl(ctx, fmt.Sprintf("turn?n=%d&max=%s&grace=%s", n, s.turns[n-1].Max, s.times.Grace))
 }
 
 // arrived looks whether the thread has a turn's prompt.
@@ -653,7 +658,7 @@ func (s *session) judged(ctx context.Context, st boxState) (text, heard string, 
 	if err != nil {
 		return "", "", err
 	}
-	limit := draft.ModTime().Add(round.Judging)
+	limit := draft.ModTime().Add(s.times.Judging)
 	i, err := os.Stat(s.path("feedback.md"))
 	switch {
 	case err == nil && !i.ModTime().After(limit):
@@ -668,7 +673,7 @@ func (s *session) judged(ctx context.Context, st boxState) (text, heard string, 
 		s.ask(ctx)
 		return "", "", nil
 	}
-	s.say("no feedback came within %s", round.Judging)
+	s.say("no feedback came within %s", s.times.Judging)
 	return "The judges sent no feedback in time. Compare your work with the task yourself.", "none", nil
 }
 
@@ -721,6 +726,7 @@ func (s *session) collect(ctx context.Context) (short bool, err error) {
 	}
 	for n, argv := range map[string][]string{
 		"usage.json":   {"/opt/ahbs/clock", "usage"},
+		"code.json":    {"/opt/ahbs/clock", "code"},
 		"clock.tar.gz": {"tar", "-C", "/tmp", "-cz", "ahbs-clock"},
 		"logs.tar.gz":  {"sh", "-c", logs},
 	} {

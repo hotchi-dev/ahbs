@@ -338,6 +338,19 @@ func TestWorkAndPauses(t *testing.T) {
 	}
 }
 
+// The pace stays with the session from its start through its turns.
+func TestPaceStays(t *testing.T) {
+	b := place(t)
+	for _, do := range []string{"start?budget=30m&pace=8", "go?n=1", "pause", "turn?n=2"} {
+		post(b, do)
+		var now round.Now
+		raw, _ := os.ReadFile(turns)
+		if json.Unmarshal(raw, &now); now.Pace != 8 {
+			t.Errorf("after %s the clock reads %s", do, raw)
+		}
+	}
+}
+
 // A harness that starts again while the lead waits gets no answers.
 func TestNoModelWhileTheLeadWaits(t *testing.T) {
 	b := place(t)

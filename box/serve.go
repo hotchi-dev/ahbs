@@ -383,9 +383,16 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "this session has already started", http.StatusConflict)
 			return
 		}
+		pace, _ := strconv.Atoi(q.Get("pace"))
 		now := time.Now().UTC()
+		first := round.Now{Turn: 1, Since: now, Pace: pace}
+		raw, _ := json.Marshal(first)
+		if err := whole.Write(turns, raw, 0o644); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		b.set(func(s *State) {
-			s.Started, s.Budget, s.Work, s.Now, s.Held = &now, budget, &now, round.Now{Turn: 1, Since: now}, true
+			s.Started, s.Budget, s.Work, s.Now, s.Held = &now, budget, &now, first, true
 		})
 	case "pause":
 		b.pause(false)

@@ -12,7 +12,8 @@ it. Do not guess, and do not mention models.
 4. Read the code as somebody who has to take it over.
 5. Write your opinion to `/judge/home/opinion.json`.
 
-You have {{minutes}} minutes. Write the file after 10 and improve it from then on.
+You have {{minutes}} minutes. Write the file after a third of them and improve it from
+then on.
 When the time is up, what is in it counts.
 
 ```json

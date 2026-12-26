@@ -11,7 +11,8 @@ Nobody tells you which model made it. Do not guess, and do not mention models.
    important first. Trying comes before reading code.
 4. Write your opinion to `/judge/home/opinion.json`.
 
-You have {{minutes}} minutes. Write the file after 5 and improve it from then on.
+You have {{minutes}} minutes. Write the file after a third of them and improve it from
+then on.
 When the time is up, what is in it counts.
 
 ```json

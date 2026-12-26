@@ -76,7 +76,7 @@ func (l *launcher) run(ctx context.Context) error {
 		for _, s := range slots {
 			fmt.Printf("%-26s %-10s %s, %s\n", s.ID, s.On.Name, s.Model.ID, s.Model.Effort)
 		}
-		return fmt.Errorf("%d sessions with a budget of %d hours. Nothing was started: add -yes", len(slots), l.Hours)
+		return fmt.Errorf("%d sessions with a budget of %s. Nothing was started: add -yes", len(slots), round.At(l.pace).Budget)
 	}
 	// A node may be asked for more than it can take at once, with -only.
 	places := map[string]chan bool{}
@@ -101,8 +101,7 @@ func (l *launcher) run(ctx context.Context) error {
 			s.say("is done already")
 			return nil
 		}
-		s.grace = round.Grace
-		if s.turns, err = l.prompts(ctx, s.Commit); err != nil {
+		if s.turns, err = l.prompts(ctx, s.Commit, s.Pace); err != nil {
 			return err
 		}
 		live, unlink := context.WithCancel(ctx)
@@ -166,7 +165,7 @@ func (s *session) bring(ctx context.Context, text string) error {
 		s.say("the prompt never arrived, starting over")
 		s.Sent, s.Started = nil, nil
 	}
-	if err := s.fresh(ctx, text, time.Duration(s.l.Hours)*time.Hour); err != nil {
+	if err := s.fresh(ctx, text, s.times.Budget); err != nil {
 		return err
 	}
 	s.say("started")
@@ -213,7 +212,7 @@ func (s *session) fresh(ctx context.Context, text string, budget time.Duration) 
 		files.dir(project, agentID)
 		files.file(project+"README.md", 0o644, []byte("A folder for a short test.\n"))
 	} else {
-		s.l.projectSeed(ctx, files, s.Slot)
+		s.l.projectSeed(ctx, files, s.Slot, s.Pace)
 	}
 	b, err := files.bytes()
 	if err != nil {

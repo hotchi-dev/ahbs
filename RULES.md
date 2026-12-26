@@ -114,8 +114,25 @@ less of its budget is ahead.
 - Sessions on a busy node can get fewer cores than their limit. `plan check`
   prints each node's core share. Judges receive it and weigh any speed measured
   during a session by it.
+- Memory is read all the time and set against the work that was done, such as how
+  much world was open. A single peak does not decide anything.
 - A run is never repeated to improve its score. A run lost to a broken sandbox
   is repeated and both are reported.
 
 The organiser picks the winning language and model. Hidden checks and scores
 inform that choice and do not replace it.
+
+## Fairness
+
+The person who runs this experiment, and the agents that design and run it with
+them, want conclusions that are fair to every contestant. That is a goal of the
+experiment, like finding the best tool.
+
+- Measurements are kept as they were taken, with their course over time. So they can
+  be looked at again when a number turns out to say something else than it seemed.
+- If a rule, a check or a measurement proves unfair, the organiser may change the
+  rule, read the data differently, weigh it or analyse it another way. This is done
+  for all entries alike, and the results say what was changed and why.
+- What a sandbox, a computer or a provider did wrong is not held against an entry.
+- If something here kept you from doing good work, say so in your report. It will be
+  read.

@@ -12,10 +12,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/hotchi-dev/ahbs/internal/whole"
+	"github.com/hotchi-dev/ahbs/usage"
 )
 
 // scores turns what the judges saved into the two tables the PDF skill reads,
-// and one with every single score. The last judging of an entry counts.
+// one with every single score and one with every session. The last judging of an
+// entry counts.
 func (l *launcher) scores(context.Context) error {
 	medians := [][]string{{"cell_id", "median", "panel", "variant", "scale"}}
 	outcomes := [][]string{{"cell_id", "withheld_outcome", "works", "does_not", "not_tried"}}
@@ -61,7 +65,11 @@ func (l *launcher) scores(context.Context) error {
 			outcomes = append(outcomes, []string{cell, word, strconv.Itoa(n[0]), strconv.Itoa(n[1]), strconv.Itoa(n[2])})
 		}
 	}
-	for name, rows := range map[string][][]string{"scores.csv": medians, "cells.csv": outcomes, "ratings.csv": single} {
+	entries, err := l.entries()
+	if err != nil {
+		return err
+	}
+	for name, rows := range map[string][][]string{"scores.csv": medians, "cells.csv": outcomes, "ratings.csv": single, "entries.csv": entries} {
 		f, err := os.Create(filepath.Join(l.results, name))
 		if err != nil {
 			return err
@@ -77,6 +85,100 @@ func (l *launcher) scores(context.Context) error {
 		return fmt.Errorf("a judge is missing for %s", strings.Join(without, ", "))
 	}
 	return nil
+}
+
+// entries has one row for each session that is done, and puts its tokens where
+// the PDF skill looks for them. App memory and speed come from the checks of the
+// finished entry. They are empty when it did not get that far.
+func (l *launcher) entries() ([][]string, error) {
+	rows := [][]string{{"project", "model", "effort", "language", "repeat", "machine", "slot", "wall_s", "cpu_s", "peak_MiB", "rss", "app_s", "CodeAdded", "test_share", "observed_input", "oom_kills", "workers"}}
+	if err := os.MkdirAll(filepath.Join(l.results, "usage"), 0o755); err != nil {
+		return nil, err
+	}
+	for _, s := range l.Slots {
+		dir := l.dir(s.ID)
+		var r record
+		read := func(name string, v any) error {
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			if err == nil {
+				err = json.Unmarshal(b, v)
+			}
+			if err != nil {
+				err = fmt.Errorf("%s: %s: %w", s.ID, name, err)
+			}
+			return err
+		}
+		if err := read("run.json", &r); errors.Is(err, os.ErrNotExist) || err == nil && r.Status != "done" {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		var st boxState
+		var used usage.Report
+		var tokens struct{ Total usage.Total }
+		var code struct {
+			Added int64
+			Now   struct{ Lines, Tests int64 }
+		}
+		if err := errors.Join(read("state.json", &st), read("metered.json", &used), read("metered.json", &tokens), read("code.json", &code)); err != nil {
+			return nil, err
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "metered.json"))
+		if err == nil {
+			err = whole.Write(filepath.Join(l.results, "usage", s.ID+".json"), b, 0o644)
+		}
+		if err != nil {
+			return nil, err
+		}
+		cpu, peak, killed, err := traced(filepath.Join(dir, "resources.jsonl"))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", s.ID, err)
+		}
+		app := map[string]string{}
+		if all, _ := filepath.Glob(filepath.Join(dir, "judged-*")); len(all) > 0 {
+			found, err := readResults(filepath.Join(slices.Max(all), "entry-checks.jsonl"))
+			if err != nil {
+				return nil, err
+			}
+			for _, x := range found {
+				for k, v := range x.Measured {
+					app[k] = strconv.FormatFloat(v, 'f', 3, 64)
+				}
+			}
+		}
+		share := 0.0
+		if code.Added > 0 {
+			share = 100 * min(1, float64(code.Now.Tests)/float64(code.Added))
+		}
+		f := func(v float64, digits int) string { return strconv.FormatFloat(v, 'f', digits, 64) }
+		rows = append(rows, []string{r.Task, r.Model, r.Effort, r.Language, strconv.Itoa(r.Repeat), r.Node, s.ID, f(st.Used.Seconds(), 0), f(cpu, 2), f(peak, 2),
+			app["app_mib"], app["app_s"], strconv.FormatInt(max(0, code.Added), 10), f(share, 1), strconv.FormatInt(tokens.Total.Input(), 10), strconv.FormatUint(killed, 10), strconv.Itoa(used.Helpers)})
+	}
+	return rows, nil
+}
+
+// traced reads the CPU seconds, the largest memory in MiB and the killed
+// processes from a session's trace. study.sh works them out again by itself, and
+// refuses the tables if the two do not agree.
+func traced(path string) (cpu, peak float64, killed uint64, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	last := 0.0
+	for in := bufio.NewScanner(f); in.Scan(); {
+		var v struct{ CPUUsec, PeakBytes, OOMKills uint64 }
+		if json.Unmarshal(in.Bytes(), &v) != nil {
+			continue
+		}
+		now := float64(v.CPUUsec) / 1e6
+		if cpu += now - last; now < last { // the counter began again
+			cpu += last
+		}
+		last, peak, killed = now, max(peak, float64(v.PeakBytes)/(1<<20)), max(killed, v.OOMKills)
+	}
+	return
 }
 
 func median(v []int) float64 {

@@ -102,6 +102,11 @@ sends them. When the third ends, it saves the draft for the judges, says where i
 is and waits up to 45 minutes for their notes. So a session can take longer than
 its budget: about five hours if the lead uses all of it.
 
+**Try a round out first.** `-pace 8` divides every time by 8: five turns and a
+budget of 30 minutes, with the same sandboxes, judges and checks. The lead is told.
+Give it a folder of its own with `-results results/mock`, so that it is never mixed
+with the real sessions.
+
 With `judges` in the config the launcher has each draft judged itself, in the
 sandbox of its waiting session. Your own notes go first if you hand in some.
 
@@ -121,17 +126,21 @@ bin/launch judge -wave 1 -yes         # or -only ID,ID, and -draft for the draft
 
 Each entry gets a fresh sandbox on the node that built it, one after the other.
 First your checks run, then each AI judge gets a new copy. What they say is saved
-in `judged-TIME/` next to the entry.
+in `judged-TIME/` next to the entry. `-pace` shortens this too.
 
-`launch scores` then writes `scores.csv`, `cells.csv` and `ratings.csv` to
-`results/`, for the PDF.
+`launch scores` then writes the tables for the PDF to `results/`: `entries.csv`,
+`scores.csv`, `cells.csv`, `usage/`, and `ratings.csv` with every single score.
 
 `run` from your checks is started in the project as a user of its own, with `draft`
-or `entry` and the language as arguments. It prints one line of JSON for each check:
+or `entry`, the language and the seconds it has as arguments. It prints one line of JSON for each check:
 
 ```json
 {"check": "a machine loses power", "ok": false, "saw": "3 of 40 sessions stopped"}
 ```
+
+A line may have `measured`, an object of names and numbers. `app_mib` and `app_s`
+go into the tables. Whatever the checks put into `/judge/home/keep` is saved with the
+result, for example memory over time, so that it can be read another way later.
 
 Leave `ok` out when a check could not be tried. For a draft it has 15 minutes, for
 an entry an hour. The contestant reads these lines, so they must not say what the

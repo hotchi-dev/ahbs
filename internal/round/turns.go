@@ -1,6 +1,7 @@
 package round
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -34,10 +35,33 @@ const (
 	Judging = 45 * time.Minute // how long the judges may take
 )
 
+// Schedule holds the times of a session.
+type Schedule struct {
+	Turns                  []Turn
+	Budget, Grace, Judging time.Duration
+}
+
+// At returns the schedule for a pace. At 8, which is for trying out a round, every
+// time is an eighth. Saving an entry and judging it take some minutes at any pace.
+func At(pace int) Schedule {
+	s := Schedule{slices.Clone(Turns), Budget, Grace, Judging}
+	if pace <= 1 {
+		return s
+	}
+	p := time.Duration(pace)
+	for i := range s.Turns {
+		s.Turns[i].At /= p
+		s.Turns[i].Max /= p
+	}
+	s.Budget, s.Grace, s.Judging = s.Budget/p, max(s.Grace/p, 30*time.Second), max(s.Judging/p, 20*time.Minute)
+	return s
+}
+
 // Now is the turn a lead has. The sandbox keeps it and the clock there reads it.
 type Now struct {
 	Turn  int           // counted from 1
 	Since time.Time     // it began, later by every pause in it
 	Free  time.Duration // since the start, not part of the budget
 	Max   time.Duration // of this turn, zero for none
+	Pace  int           // times are divided by it, zero for not at all
 }

@@ -46,6 +46,39 @@ func TestScores(t *testing.T) {
 	}
 }
 
+// The table of sessions takes its numbers from what the launcher saved, and an
+// app's from the checks. A session that is not done is left out.
+func TestEntries(t *testing.T) {
+	r, err := round.Files("../round.json", "../config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &launcher{Round: r, results: t.TempDir()}
+	const id = "infra-go-opus-2"
+	for name, text := range map[string]string{
+		"run.json":        `{"ID": "infra-go-opus-2", "Task": "infra", "Language": "go", "Model": "m", "Effort": "high", "Repeat": 2, "Node": "n", "Status": "done"}`,
+		"state.json":      `{"Used": 1800000000000}`,
+		"code.json":       `{"Start": {"Lines": 10}, "Now": {"Lines": 210, "Tests": 50}, "Added": 200}`,
+		"metered.json":    `{"Helpers": 3, "Total": {"Fresh": 5, "CacheRead": 10, "Output": 7, "USD": 1}}`,
+		"resources.jsonl": `{"CPUUsec": 1000000, "PeakBytes": 1048576}` + "\n" + `{"CPUUsec": 9000000, "PeakBytes": 3145728, "OOMKills": 1}` + "\n" + `{"CPUUsec": 500000, "PeakBytes": 0}` + "\n",
+		"judged-20260102-000000/entry-checks.jsonl": `{"check": "x", "ok": true, "saw": "", "measured": {"app_mib": 12.5, "app_s": 2}}` + "\n",
+	} {
+		p := filepath.Join(l.dir(id), name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(text), 0o644)
+	}
+	os.MkdirAll(l.dir("infra-go-opus-1"), 0o755)
+	os.WriteFile(filepath.Join(l.dir("infra-go-opus-1"), "run.json"), []byte(`{"Status": "running"}`), 0o644)
+	rows, err := l.entries()
+	want := "infra m high go 2 n infra-go-opus-2 1800 9.50 3.00 12.500 2.000 200 25.0 15 1 3"
+	if err != nil || len(rows) != 2 || strings.Join(rows[1], " ") != want {
+		t.Errorf("%v %v, want %s", err, rows, want)
+	}
+	if _, err := os.Stat(filepath.Join(l.results, "usage", id+".json")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestOutcome(t *testing.T) {
 	yes, no := true, false
 	for want, found := range map[string][]result{

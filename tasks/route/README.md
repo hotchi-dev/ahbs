@@ -109,13 +109,30 @@ or a zip of one, and plan in it. The text fixture is not enough.
 - **Never write to the save.** It must also open while the game has it locked,
   or say clearly that it cannot.
 - **Fit the sandbox.** Four worlds of 5,000 × 5,000 blocks must open within
-  {{memory}} GB, so load what the search needs. Report the import time and peak memory.
+  {{memory}} GB, so load what the search needs.
 
 `./run import WORLD` prints the dimensions, chunk counts by state, unknown
 blocks, time and memory. `./run serve WORLD` starts a session in that world at
 the saved player. The hidden checks open worlds you have not seen and compare
 block states at thousands of positions, in every dimension, with the game's
 own answers.
+
+## Memory for each amount of world
+
+How much memory the tool needs counts in relation to how much world it was given.
+One peak says little: 2 GB is a lot for one small world and good for four large ones.
+
+- **Measure in steps:** one world of 1,000 × 1,000 blocks, one of 2,500 × 2,500, one of
+  5,000 × 5,000, then all four. Do the same work in each.
+- **Record memory all the time,** not only its peak. `clock app` does that for
+  what `./run` starts: `/tmp/ahbs-clock/app/` has a table for each run with
+  seconds, memory and CPU time.
+- **Report** the memory with the world open, the peak while importing and while
+  planning, and what each further million columns of world adds. A column is one
+  block wide and as high as the world. Say what grows and why.
+
+The hidden checks do the same steps with worlds you have not seen and keep the
+whole record.
 
 ## Run faster than real time without losing accuracy
 

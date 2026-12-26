@@ -31,7 +31,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fail(errors.New("usage: clock start|hook|config|status|app|usage|told"))
+		fail(errors.New("usage: clock start|hook|config|status|app|usage|code"))
 	}
 	home, _ := os.UserHomeDir()
 	c := clock{dir: env("AHBS_STATE", "/tmp/ahbs-clock"), cgroup: env("AHBS_CGROUP", "/sys/fs/cgroup"), home: env("AHBS_HOME", home), turns: env("AHBS_TURN", "/opt/ahbs/turn.json"), now: time.Now}
@@ -50,10 +50,6 @@ func main() {
 			fmt.Println("{}")
 			return
 		}
-		if os.Getuid() == judge { // they use the same harnesses, but have no turns
-			fmt.Println("{}")
-			return
-		}
 		// A broken clock must never stop an agent, so problems go to a log
 		// and the hook answers with nothing.
 		if err := c.hook(arg, os.Stdin, os.Stdout); err != nil {
@@ -67,6 +63,15 @@ func main() {
 		s, err := c.state()
 		fail(err)
 		fmt.Println(c.line(&s, c.now(), true))
+	case "code": // what was written since the start
+		s, err := c.state()
+		fail(err)
+		m, err := measure(s.Project)
+		fail(err)
+		fail(json.NewEncoder(os.Stdout).Encode(struct {
+			Start, Now size
+			Added      int64
+		}{s.Code, m, m.Lines - s.Code.Lines}))
 	case "app":
 		args := os.Args[2:]
 		if arg == "--" {
@@ -114,7 +119,7 @@ func (c clock) at(s *state, now time.Time) (n round.Now, used time.Duration) {
 	if b, err := os.ReadFile(c.turns); err == nil {
 		_ = json.Unmarshal(b, &n)
 	}
-	n.Turn = min(max(n.Turn, 1), len(round.Turns))
+	n.Turn = min(max(n.Turn, 1), len(round.Turns)) // it indexes the schedule
 	return n, now.Sub(s.Start) - n.Free
 }
 
@@ -122,17 +127,18 @@ func (c clock) at(s *state, now time.Time) (n round.Now, used time.Duration) {
 // to stop now, pressing that something waits for it.
 func (c clock) turn(s *state, now time.Time) (text string, over, pressing bool) {
 	n, _ := c.at(s, now)
-	t := round.Turns[n.Turn-1]
+	turns := round.At(n.Pace).Turns
+	t := turns[n.Turn-1]
 	if n.Max > 0 {
 		if left := n.Max - now.Sub(n.Since); left > 0 {
 			return fmt.Sprintf("%s, %s left of this turn", t.Name, span(left)), false, false
 		}
 		return t.Name + ", this turn is over", true, true
 	}
-	if n.Turn == len(round.Turns) {
+	if n.Turn == len(turns) {
 		return t.Name + ", the last turn", false, false
 	}
-	next := round.Turns[n.Turn]
+	next := turns[n.Turn]
 	switch wait := s.Start.Add(next.At).Sub(now); {
 	case next.At == 0:
 		return t.Name + ", one more turn follows", false, false
@@ -275,8 +281,9 @@ func (c clock) hook(harness string, in io.Reader, out io.Writer) error {
 
 	if name == "PreToolUse" {
 		why := ""
-		if _, used := c.at(&s, now); used >= round.Budget {
-			why = fmt.Sprintf("The budget of %s was used up at %s. No more tools are available. Give the final report from what is already done.", span(round.Budget), stamp(now.Add(round.Budget-used)))
+		n, used := c.at(&s, now)
+		if budget := round.At(n.Pace).Budget; used >= budget {
+			why = fmt.Sprintf("The budget of %s was used up at %s. No more tools are available. Give the final report from what is already done.", span(budget), stamp(now.Add(budget-used)))
 		} else if _, over, _ := c.turn(&s, now); over {
 			why = "The time for this turn is over. Commit is the only thing that still works. End the turn now with a short report. What you have not used of your budget is there for the next turn."
 			if commits(e) {
@@ -351,10 +358,10 @@ func (c clock) line(s *state, now time.Time, full bool) string {
 	var out []string
 	say := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
 	text, _, pressing := c.turn(s, now)
-	if used >= round.Budget {
-		say("Time: %s. The budget of %s is used up.", stamp(now), span(round.Budget))
+	if budget := round.At(n.Pace).Budget; used >= budget {
+		say("Time: %s. The budget of %s is used up.", stamp(now), span(budget))
 	} else {
-		say("Time: %s. %s. Budget: %s used, %s left.", stamp(now), text, span(used), span(round.Budget-used))
+		say("Time: %s. %s. Budget: %s used, %s left.", stamp(now), text, span(used), span(budget-used))
 	}
 	s.Turn, s.Pressed = n.Turn, pressing
 	if !full {

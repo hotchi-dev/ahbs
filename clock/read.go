@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,6 +146,7 @@ var code = func() map[string]string {
 // not ignored. Lines counts non-blank lines of source files only.
 type size struct {
 	Lines, Bytes int64
+	Tests        int64            // of the lines, those in files that hold only tests
 	Languages    map[string]int64 `json:",omitempty"`
 }
 
@@ -164,6 +166,9 @@ func (m size) shares() string {
 	}
 	return strings.Join(names, ", ")
 }
+
+// tests tells by its name whether a file holds tests.
+var tests = regexp.MustCompile(`(?i)(^|/)(tests?|spec|__tests__|e2e|benches|testdata|fixtures)/|[._-](test|tests|spec)\.[a-z]+$|(^|/)(test_[^/]*|tests?|conftest)\.[a-z]+$`)
 
 func measure(root string) (size, error) {
 	m := size{Languages: map[string]int64{}}
@@ -192,6 +197,9 @@ func measure(root string) (size, error) {
 			if len(bytes.TrimSpace(l)) > 0 {
 				m.Lines++
 				m.Languages[lang]++
+				if tests.MatchString(name) {
+					m.Tests++
+				}
 			}
 		}
 	}
