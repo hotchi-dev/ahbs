@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -118,5 +120,29 @@ func TestOpinions(t *testing.T) {
 		if err := c.o.check(); (err == nil) != c.ok {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// The real tar, which is strict, has to read it.
+func TestChecksArchive(t *testing.T) {
+	d := t.TempDir()
+	os.MkdirAll(d+"/infra/more", 0o755)
+	os.WriteFile(d+"/infra/run", []byte("#!/bin/sh\n"), 0o755)
+	os.WriteFile(d+"/infra/more/last", []byte("odd length"), 0o644)
+	pack, err := checks(d, "infra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := t.TempDir()
+	c := exec.Command("tar", "-x", "-C", to, "-f", "-")
+	c.Stdin = bytes.NewReader(pack)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if b, _ := os.ReadFile(to + "/checks/more/last"); string(b) != "odd length" {
+		t.Errorf("%q", b)
+	}
+	if i, err := os.Stat(to + "/checks/run"); err != nil || i.Mode().Perm()&0o100 == 0 {
+		t.Error("run cannot be started")
 	}
 }

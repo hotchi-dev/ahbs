@@ -250,7 +250,8 @@ func checks(dir, task string) ([]byte, error) {
 		_, err = tw.Write(b)
 		return err
 	})
-	return buf.Bytes(), errors.Join(err, tw.Close())
+	err = errors.Join(err, tw.Close()) // which writes the end of the archive
+	return buf.Bytes(), err
 }
 
 // letter puts what was found into the form that every session gets. It has no
