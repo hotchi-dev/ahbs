@@ -104,7 +104,8 @@ its budget: about five hours if the lead uses all of it.
 
 **Try a round out first.** `-pace 8` divides every time by 8: five turns and a
 budget of 30 minutes, with the same sandboxes, judges and checks. The lead is told.
-Give it a folder of its own with `-results results/mock`, so that it is never mixed
+Give it a folder of its own with `-results results/mock`, first for `launch image`
+and then for every other command, so that it is never mixed
 with the real sessions.
 
 With `judges` in the config the launcher has each draft judged itself, in the
@@ -129,7 +130,8 @@ First your checks run, then each AI judge gets a new copy. What they say is save
 in `judged-TIME/` next to the entry. `-pace` shortens this too.
 
 `launch scores` then writes the tables for the PDF to `results/`: `entries.csv`,
-`scores.csv`, `cells.csv`, `usage/`, and `ratings.csv` with every single score.
+`scores.csv`, `cells.csv` and `usage/`. `ratings.csv` has every single score and
+`measured.csv` everything the checks measured, such as memory for each size of world.
 
 `run` from your checks is started in the project as a user of its own, with `draft`
 or `entry`, the language and the seconds it has as arguments. It prints one line of JSON for each check:

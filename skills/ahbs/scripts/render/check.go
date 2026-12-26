@@ -60,6 +60,12 @@ func check(s *study.Study, dir, pdf string) error {
 		}
 		return whole(v)
 	}
+	given := func(t string, show func(float64) string) string { // what was not measured is a dash
+		if t == "" {
+			return "–"
+		}
+		return show(num(t))
+	}
 	checked := 0
 	expect := func(page int, end string) {
 		checked++
@@ -72,7 +78,7 @@ func check(s *study.Study, dir, pdf string) error {
 	}
 	for i, p := range s.Programs {
 		sum := map[string]map[string]float64{}
-		n := map[string]float64{}
+		n := map[string]map[string]float64{}
 		for _, r := range rows {
 			if r["program"] != p.ID {
 				continue
@@ -91,9 +97,9 @@ func check(s *study.Study, dir, pdf string) error {
 				cells = append(cells, r["outcome"])
 			}
 			cells = append(cells, whole(num(r["wall_min"])), whole(num(r["cpu_s"])), whole(num(r["container_mib"])),
-				fmt.Sprintf("%.1f", num(r["peak_1s"])), small(num(r["app_mib"])))
+				fmt.Sprintf("%.1f", num(r["peak_1s"])), given(r["app_mib"], small))
 			if s.HasAppTime {
-				cells = append(cells, sec(num(r["app_s"])))
+				cells = append(cells, given(r["app_s"], sec))
 			}
 			cells = append(cells, whole(num(r["lines"])))
 			if s.ByModel() {
@@ -109,12 +115,13 @@ func check(s *study.Study, dir, pdf string) error {
 				columns = append(columns, r["language"])
 			}
 			for _, c := range columns {
-				n[c]++
 				if sum[c] == nil {
-					sum[c] = map[string]float64{}
+					sum[c], n[c] = map[string]float64{}, map[string]float64{}
 				}
 				for _, k := range keys {
-					sum[c][k] += num(r[k])
+					if sum[c][k] += num(r[k]); r[k] != "" {
+						n[c][k]++
+					}
 				}
 			}
 		}
@@ -132,7 +139,11 @@ func check(s *study.Study, dir, pdf string) error {
 			row := func(ids []string) string {
 				var c []string
 				for _, id := range ids {
-					c = append(c, f(sum[id][k]/n[id]))
+					if n[id][k] == 0 {
+						c = append(c, "–")
+						continue
+					}
+					c = append(c, f(sum[id][k]/n[id][k]))
 				}
 				return strings.Join(c, " ")
 			}

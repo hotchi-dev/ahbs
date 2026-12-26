@@ -342,10 +342,10 @@ func (s *Study) AppTitle() string {
 	if s.ByModel() {
 		return s.title("app", s.lightestLanguages())
 	}
-	g, n := s.Lightest()
-	t := fmt.Sprintf("%s apps used the least memory in %d of %d sets", g.Short, n, s.CompleteSets)
-	if n*2 <= s.CompleteSets {
-		t = fmt.Sprintf("No %s was lightest in most sets: %s led %d of %d", s.Kind(), g.Short, n, s.CompleteSets)
+	g, n, of := s.Lightest()
+	t := fmt.Sprintf("%s apps used the least memory in %d of %d sets", g.Short, n, of)
+	if n*2 <= of {
+		t = fmt.Sprintf("No %s was lightest in most sets: %s led %d of %d", s.Kind(), g.Short, n, of)
 	}
 	return s.title("app", t)
 }
@@ -356,6 +356,9 @@ func (s *Study) Disjoint(program string) bool {
 	var v []span
 	for _, g := range s.Groups() {
 		a := Vals(s.Of(g, Where{Program: program}), App)
+		if len(a) == 0 {
+			return false
+		}
 		v = append(v, span{slices.Min(a), slices.Max(a)})
 	}
 	slices.SortFunc(v, func(a, b span) int {

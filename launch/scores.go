@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,7 @@ func (l *launcher) scores(context.Context) error {
 	medians := [][]string{{"cell_id", "median", "panel", "variant", "scale"}}
 	outcomes := [][]string{{"cell_id", "withheld_outcome", "works", "does_not", "not_tried"}}
 	single := [][]string{{"cell_id", "judge", "score", "core", "reliable", "extras", "code", "guide"}}
+	measured := [][]string{{"cell_id", "check", "name", "value"}}
 	var without []string
 	for _, s := range l.Slots {
 		all, _ := filepath.Glob(filepath.Join(l.dir(s.ID), "judged-*"))
@@ -61,6 +63,11 @@ func (l *launcher) scores(context.Context) error {
 		if err != nil {
 			return err
 		}
+		for _, r := range found {
+			for _, k := range slices.Sorted(maps.Keys(r.Measured)) {
+				measured = append(measured, []string{cell, r.Check, k, strconv.FormatFloat(r.Measured[k], 'f', -1, 64)})
+			}
+		}
 		if word, n := outcome(found); word != "" {
 			outcomes = append(outcomes, []string{cell, word, strconv.Itoa(n[0]), strconv.Itoa(n[1]), strconv.Itoa(n[2])})
 		}
@@ -69,7 +76,7 @@ func (l *launcher) scores(context.Context) error {
 	if err != nil {
 		return err
 	}
-	for name, rows := range map[string][][]string{"scores.csv": medians, "cells.csv": outcomes, "ratings.csv": single, "entries.csv": entries} {
+	for name, rows := range map[string][][]string{"scores.csv": medians, "cells.csv": outcomes, "ratings.csv": single, "entries.csv": entries, "measured.csv": measured} {
 		f, err := os.Create(filepath.Join(l.results, name))
 		if err != nil {
 			return err

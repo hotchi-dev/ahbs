@@ -478,12 +478,15 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 		} else {
 			s.quiet, s.Idle = 0, nil
 		}
+		before := s.Turn
 		if done, err := s.step(ctx, st, t); err != nil {
 			s.say("%v", err)
 		} else if done != "" {
 			return done, nil
 		}
-		if st.Work == nil && s.Turn < len(s.turns) {
+		if s.Turn > before {
+			s.T3 = "running"
+		} else if st.Work == nil && s.Turn < len(s.turns) {
 			s.T3 = "waits for turn " + strconv.Itoa(s.Turn+1)
 			if s.turns[s.Turn].Judged {
 				s.T3 = "waits for the judges"

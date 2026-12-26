@@ -285,12 +285,19 @@ func Load(dir string) (*Study, error) {
 			}
 			return v
 		}
+		// An entry that does not start has no app to measure.
+		app := func(k string) float64 {
+			if strings.TrimSpace(r[k]) == "" && r["outcome"] != Finished {
+				return math.NaN()
+			}
+			return n(k)
+		}
 		q := Run{Program: r["program"], Model: r["model"], Effort: r["effort"], Language: r["language"], Repeat: r["repeat"], Outcome: r["outcome"], Machine: r["machine"],
-			Rating: n("rating"), Wall: n("wall_min"), CPU: n("cpu_s"), Container: n("container_mib"), App: n("app_mib"),
+			Rating: n("rating"), Wall: n("wall_min"), CPU: n("cpu_s"), Container: n("container_mib"), App: app("app_mib"),
 			Lines: n("lines"), TestPct: n("test_pct"), Input: n("input_tokens"), Peak1: n("peak_1s"), Peak10: n("peak_10s"),
 			Peak60: n("peak_60s"), Avg: n("cores_avg"), OOM: int(n("oom_kills")), Helpers: int(n("helpers"))}
 		if s.HasAppTime {
-			q.AppSeconds = n("app_s")
+			q.AppSeconds = app("app_s")
 		}
 		if s.HasCost {
 			q.Cached, q.Output, q.Helper, q.Cost = n("cached_tokens"), n("output_tokens"), n("helper_tokens"), n("cost_usd")
@@ -388,10 +395,13 @@ func Pick(rs []Run, w Where) []Run {
 	return out
 }
 
+// Vals leaves out what was not measured.
 func Vals(rs []Run, f func(Run) float64) []float64 {
-	out := make([]float64, len(rs))
-	for i, r := range rs {
-		out[i] = f(r)
+	out := make([]float64, 0, len(rs))
+	for _, r := range rs {
+		if v := f(r); !math.IsNaN(v) {
+			out = append(out, v)
+		}
 	}
 	return out
 }

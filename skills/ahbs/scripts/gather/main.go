@@ -9,6 +9,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -212,7 +213,7 @@ func collect(args []string) error {
 	}
 	program := map[string]study.Program{}
 	for _, p := range c.Programs {
-		program[p.Source] = p
+		program[cmp.Or(p.Source, p.ID)] = p
 	}
 	rating := map[string]string{}
 	rows, err := study.ReadCSV(*scores)
@@ -274,7 +275,7 @@ func collect(args []string) error {
 			id += "/" + e["repeat"]
 		}
 		if !ok {
-			bad = append(bad, fmt.Errorf("%s: no program in study.json has source %q", id, e["project"]))
+			bad = append(bad, fmt.Errorf("%s: no program in study.json has the source or id %q", id, e["project"]))
 			continue
 		}
 		var hit []map[string]string

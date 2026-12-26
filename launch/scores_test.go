@@ -26,14 +26,15 @@ func TestScores(t *testing.T) {
 	put(id, "judged-20260101-000000/entry-a.json", `{"works": ["x"], "score": 1}`) // an earlier one
 	put(id, "judged-20260102-000000/entry-a.json", `{"works": ["x"], "score": 60, "scores": {"core": 70, "code": 40}}`)
 	put(id, "judged-20260102-000000/entry-b.json", `{"works": ["x"], "score": 75}`)
-	put(id, "judged-20260102-000000/entry-checks.jsonl", `{"check": "./build", "ok": true, "saw": ""}`+"\n"+`{"check": "a split", "ok": false, "saw": ""}`+"\n"+`{"check": "power", "ok": true, "saw": ""}`+"\n")
+	put(id, "judged-20260102-000000/entry-checks.jsonl", `{"check": "./build", "ok": true, "saw": ""}`+"\n"+`{"check": "a split", "ok": false, "saw": "", "measured": {"mib_1x1000": 88.5}}`+"\n"+`{"check": "power", "ok": true, "saw": ""}`+"\n")
 	if err := l.scores(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	for file, want := range map[string]string{
-		"scores.csv":  "infra/claude-opus-5-6/high/go/2,67.5,all_judges,primary,raw",
-		"cells.csv":   "infra/claude-opus-5-6/high/go/2,open,2,1,0",
-		"ratings.csv": "infra/claude-opus-5-6/high/go/2,a,60,70,0,0,40,0",
+		"scores.csv":   "infra/claude-opus-5-6/high/go/2,67.5,all_judges,primary,raw",
+		"cells.csv":    "infra/claude-opus-5-6/high/go/2,open,2,1,0",
+		"ratings.csv":  "infra/claude-opus-5-6/high/go/2,a,60,70,0,0,40,0",
+		"measured.csv": "infra/claude-opus-5-6/high/go/2,a split,mib_1x1000,88.5",
 	} {
 		b, _ := os.ReadFile(filepath.Join(l.results, file))
 		if !strings.Contains(string(b), want+"\n") {
