@@ -275,7 +275,11 @@ func TestApp(t *testing.T) {
 		t.Fatal("no record of the memory over time:", files)
 	}
 	b, _ := os.ReadFile(files[0])
-	if l := strings.Split(strings.TrimSpace(string(b)), "\n"); len(l) < 3 || number(strings.Split(l[len(l)-1], ",")[1]) < 60<<20 {
+	most, rows := uint64(0), strings.Split(strings.TrimSpace(string(b)), "\n")[1:]
+	for _, l := range rows { // the last can be from the moment it gave its memory back
+		most = max(most, number(strings.Split(l, ",")[1]))
+	}
+	if len(rows) < 2 || most < 60<<20 {
 		t.Errorf("the 60 MiB are not in the record: %s", b)
 	}
 	if exit, _ := c.app([]string{"/no/such/program"}); exit != 127 {
