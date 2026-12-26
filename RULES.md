@@ -49,9 +49,9 @@ what they do and at which reasoning level. It may not use another provider.
 | Fixes | 90 min |
 
 The limit is 4 hours, helpers included. The lead budgets it. The clock keeps
-running during provider limits and mistakes. At 4 hours everything stands still
-while the project is copied. That copy is the entry. A few minutes for a last
-report follow, without tools. Finishing early is fine.
+running during provider limits and mistakes. At 4 hours everything in the
+sandbox ends, and what is in the project then is the entry. Write the report
+before. Finishing early is fine.
 
 An entry is copied without folders that a build restores, such as `target` and
 `node_modules`. Packed, it may have 4 GB. If it is larger, files over 20 MB are
@@ -66,9 +66,10 @@ none came by 2:30, it ends the next time the lead stops.
 ## Judging
 
 1. **Hidden checks** run the entry on inputs it has not seen.
-2. **Measurements:** time from the prompt to the last answer of a model, tokens,
-   cost at API rates, container and app memory, CPU. Finished apps are timed
-   again one at a time, with all 8 cores, on the same computer.
+2. **Measurements:** time from the prompt to the last answer of a model, or to
+   the limit if the lead was still at work. Tokens, cost at API rates, container
+   and app memory, CPU. Finished apps are timed again one at a time, with all 8
+   cores, on the same computer.
 3. **Ratings** from 0 to 100 by several AI judges. They read the code and logs
    and do not know which model wrote them.
 

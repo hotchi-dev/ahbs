@@ -128,42 +128,35 @@ func (l *launcher) run(ctx context.Context) error {
 }
 
 // bring gets a session going, whatever an earlier attempt left. A sandbox is
-// only thrown away when it is certain that its lead never got the prompt.
+// only thrown away when it is certain that its lead never got the prompt: the
+// time of sending is written down before the prompt goes out.
 func (s *session) bring(ctx context.Context, text string) error {
-	hours := time.Duration(s.l.Hours) * time.Hour
-	if s.Status == "" {
-		if err := s.fresh(ctx, text, draftAt, hours); err != nil {
+	if s.Sent != nil {
+		there, err := s.exists(ctx)
+		if err != nil {
 			return err
 		}
-		s.say("started")
-		return nil
-	}
-	there, err := s.exists(ctx)
-	if err != nil {
-		return err
-	}
-	if there {
+		if !there {
+			return fmt.Errorf("%s is gone, although its lead may have had the prompt. If that is so, the run is lost: remove %s to repeat it, and report both", s.name(), s.dir)
+		}
 		st, err := s.status(ctx)
 		if err != nil {
-			return fmt.Errorf("%s exists but does not answer, so it is unknown whether the session started: %w", s.name(), err)
+			return fmt.Errorf("%s does not answer, so it is unknown whether the session started: %w", s.name(), err)
 		}
-		if st.Started != nil {
-			s.connect(ctx)
-			ids, err := s.threads(ctx)
-			if err != nil {
-				return fmt.Errorf("%s has started, but its threads cannot be read: %w", s.name(), err)
-			}
-			if len(ids) > 0 {
-				if s.Started = st.Started; s.Sent == nil {
-					s.Sent = st.Started
-				}
-				s.say("had started already, picked up")
-				return s.running(ids[len(ids)-1])
-			}
-			s.say("the prompt was never sent, starting over")
+		s.connect(ctx)
+		ids, err := s.threads(ctx)
+		if err != nil {
+			return fmt.Errorf("%s has started, but its threads cannot be read: %w", s.name(), err)
 		}
+		if len(ids) > 0 {
+			s.Started = st.Started
+			s.say("had started already, picked up")
+			return s.running(ids[len(ids)-1])
+		}
+		s.say("the prompt never arrived, starting over")
+		s.Sent, s.Started = nil, nil
 	}
-	if err := s.fresh(ctx, text, draftAt, hours); err != nil {
+	if err := s.fresh(ctx, text, draftAt, time.Duration(s.l.Hours)*time.Hour); err != nil {
 		return err
 	}
 	s.say("started")

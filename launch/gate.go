@@ -35,9 +35,9 @@ type gate struct {
 	models  http.Handler
 	dial    func(ctx context.Context, address string) (net.Conn, error)
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
-	log     func(kind string, line any)
-	room    *room // memory for requests
-	busy    *room // answers under way
+	log     func(kind string, line any) error // a nil line only writes what is waiting
+	room    *room                             // memory for requests
+	busy    *room                             // answers under way
 
 	mu   sync.Mutex
 	last time.Time // when a model last finished an answer
@@ -52,10 +52,10 @@ type room struct {
 }
 
 const (
-	largest     = 64 << 20  // one request
-	perSession  = 128 << 20 // all requests of a session together
-	mostAnswers = 48        // at the same time
-	mostRefused = 1000      // refusals and visits worth a line in the log
+	largest     = 48 << 20 // one request
+	perSession  = 64 << 20 // all requests of a session together
+	mostAnswers = 32       // at the same time
+	mostRefused = 1000     // refusals and visits worth a line in the log
 	mostVisits  = 50000
 	longestName = 200 // in a log
 )
@@ -154,23 +154,24 @@ func newGate(e round.Endpoint, key string, allowed, deny []string, dir string) (
 			http.Error(w, "the model service is unavailable, try again", http.StatusServiceUnavailable)
 		}}
 	var mu sync.Mutex
-	lines := map[string]int{}
-	g.log = func(kind string, line any) {
-		b, _ := json.Marshal(line)
+	lines, waiting := map[string]int{}, map[string][]byte{}
+	g.log = func(kind string, line any) error {
 		mu.Lock()
 		defer mu.Unlock()
 		// A session could fill this computer's disk with requests that cost
 		// it nothing. Real model calls always count.
 		if c, ok := line.(call); !ok || c.Status >= 400 {
 			if lines[kind]++; lines[kind] > map[string]int{"models": mostRefused, "web": mostVisits}[kind] {
-				return
+				return nil
 			}
 		}
-		f, err := os.OpenFile(filepath.Join(dir, kind+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err == nil {
-			f.Write(append(b, '\n'))
-			f.Close()
+		if line != nil {
+			b, _ := json.Marshal(line)
+			waiting[kind] = append(append(waiting[kind], b...), '\n')
 		}
+		left, err := appendTo(filepath.Join(dir, kind+".jsonl"), waiting[kind])
+		waiting[kind] = append([]byte(nil), left...) // tried again with the next line
+		return err
 	}
 	return g, nil
 }
@@ -198,7 +199,7 @@ type call struct {
 	Seconds float64
 	Bytes   int64
 	Tokens  *usage.Tokens `json:",omitempty"`
-	Cut     bool          `json:",omitempty"` // the session hung up before the end
+	Cut     bool          `json:",omitempty"` // it ended before the model was done
 }
 
 // answer says whether this was a model at work, not a list or an estimate.
@@ -247,16 +248,18 @@ func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		l.Status, l.Bytes, l.Seconds = c.status, c.n, time.Since(l.At).Seconds()
 		if l.answer() {
-			if t := c.meter.total(); t != (usage.Tokens{}) {
+			t, whole := c.meter.total()
+			if t != (usage.Tokens{}) {
 				l.Tokens = &t
 			}
-			l.Cut = r.Context().Err() != nil
+			l.Cut = !whole
 			g.answered(l)
 		}
 		l.Model = short(l.Model)
 		g.log("models", l)
 	}()
 	if r.Method == http.MethodGet && (r.URL.Path == "/v1/models" || r.URL.Path == "/v1beta/models") {
+		c.meter.off = true
 		g.models.ServeHTTP(c, r)
 		return
 	}
@@ -469,4 +472,17 @@ func (g *gate) web(w http.ResponseWriter, r *http.Request) {
 	case v.Out = <-sent:
 	case <-time.After(time.Second): // the other side has not closed yet
 	}
+}
+
+// appendTo returns what it could not write.
+func appendTo(path string, b []byte) ([]byte, error) {
+	if len(b) == 0 {
+		return nil, nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return b, err
+	}
+	n, err := f.Write(b)
+	return b[n:], errors.Join(err, f.Close())
 }

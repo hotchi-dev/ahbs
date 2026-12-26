@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/hotchi-dev/ahbs/usage"
@@ -15,17 +16,22 @@ import (
 // meter reads the token counts out of a model's reply as it passes. The agent
 // can edit what its harness wrote down, but not this.
 type meter struct {
+	off     bool // for lists, which are no answers
 	kind    byte // of the reply: 0 not known yet, 's' a stream, 'j' one piece of JSON
+	whole   bool // the model said that it was done
 	line    []byte
 	lost    bool  // what is in line has become too long to look at
 	written int64 // to the cache in all. The last message of a reply repeats this without the split
 	tokens  usage.Tokens
 }
 
-const longest = 8 << 20 // of a message in a stream, or of a reply in one piece
+const longest = 4 << 20 // of a message in a stream, or of a reply in one piece
 
 func (m *meter) Write(b []byte) (int, error) {
 	n := len(b)
+	if m.off {
+		return n, nil
+	}
 	if m.kind == 0 {
 		b = bytes.TrimLeft(b, " \r\n\t")
 		if len(b) == 0 {
@@ -53,12 +59,21 @@ func (m *meter) Write(b []byte) (int, error) {
 	return n, nil
 }
 
-func (m *meter) total() usage.Tokens { m.end(); return m.tokens }
+// total also says whether the reply was complete.
+func (m *meter) total() (usage.Tokens, bool) { m.end(); return m.tokens, m.whole }
+
+// last has what each service only sends when the model is done.
+var last = [][]byte{[]byte(`"message_stop"`), []byte(`"stop_reason":"`), []byte(`"response.completed"`), []byte(`"response.incomplete"`), []byte(`"response.failed"`), []byte(`"finishReason"`)}
 
 // end looks at a finished message. Counts repeat and grow within one reply, so
 // the largest of each is the total.
 func (m *meter) end() {
 	l := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(m.line), []byte("data:")))
+	if m.kind == 's' {
+		m.whole = m.whole || slices.ContainsFunc(last, func(w []byte) bool { return bytes.Contains(l, w) })
+	} else {
+		m.whole = json.Valid(l)
+	}
 	if m.line, m.lost = m.line[:0], false; !bytes.Contains(l, []byte(`"usage`)) {
 		return
 	}

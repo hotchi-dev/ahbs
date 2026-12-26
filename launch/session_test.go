@@ -54,12 +54,12 @@ func stage(t *testing.T) *scene {
 	t.Setenv("FAKE", fake)
 	t.Setenv("PATH", fake+":"+os.Getenv("PATH"))
 	n := round.Node{Name: "n", Sandbox: "container"}
-	s := &session{sandbox: sandbox{host{n, &launcher{results: t.TempDir(), root: ".."}}, "s", "tag"}, dir: t.TempDir()}
+	s := &session{sandbox: sandbox{host{n, &launcher{results: t.TempDir(), root: "..", owner: "me123456"}}, "s", "tag"}, dir: t.TempDir()}
 	s.temp = true
 	s.Slot.Model = round.Model{ID: "m", Provider: "codex", Short: "x"}
 	s.Thread = "thread-1"
 	at := func(d time.Duration) *time.Time { v := time.Now().Add(d); return &v }
-	s.gate = &gate{}
+	s.gate = &gate{log: func(string, any) error { return nil }}
 	t.Cleanup(func() {
 		if s.unlink != nil {
 			s.unlink()
@@ -85,7 +85,9 @@ func (s *scene) read(name string) string {
 
 func (s *scene) draftDone(ago time.Duration) {
 	v := time.Now().Add(-ago)
+	sent := v.Add(-2 * time.Hour)
 	s.st.Draft, s.st.Copied = &v, []string{"draft"}
+	s.Sent, s.st.Started = &sent, &sent
 }
 
 func (s *scene) judges(text string) {
@@ -179,18 +181,19 @@ func (s *scene) put(name, text string) {
 
 // there puts a container on the node, made by this launcher.
 func (s *scene) there() {
-	me, err := s.l.me()
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	s.put("ps", "ahbs-s\n")
-	s.put("label", me)
+	s.put("ps", "ahbs-s-me123\n")
+	s.put("label", s.l.owner)
 }
 
 // The launcher died after the prompt was sent and before it wrote that down.
 func TestAStartedSessionIsNeverThrownAway(t *testing.T) {
 	s := stage(t)
 	s.Thread, s.Status = "", "starting"
+	sent := time.Now()
+	s.Sent = &sent
+	if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "is gone") || s.read("removed") != "" {
+		t.Fatalf("a sandbox that is gone: %v, removed %q", err, s.read("removed"))
+	}
 	s.there()
 	if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "unknown whether") || s.read("removed") != "" {
 		t.Fatalf("a sandbox that does not answer: %v, removed %q", err, s.read("removed"))
@@ -215,17 +218,19 @@ func TestAnAttemptWithoutAPromptIsReplaced(t *testing.T) {
 	s := stage(t)
 	s.Thread, s.Status = "", "starting"
 	s.there()
-	for _, st := range []string{`{"Linked":true}`, `{"Started":"2026-12-26T01:00:00Z"}`} { // the second: the clock ran, but no thread was made
+	for _, sent := range []*time.Time{nil, new(time.Time)} { // the second: it went out, but never arrived
 		s.there()
+		s.Sent = sent
 		s.put("removed", "")
-		s.put("status", st)
+		s.put("status", `{"Started":"2026-12-26T01:00:00Z"}`)
 		s.put("threads", `[]`)
 		if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "no room") || !strings.Contains(s.read("removed"), "id-of-it") {
-			t.Errorf("%s: %v, removed %q", st, err, s.read("removed"))
+			t.Errorf("sent %v: %v, removed %q", sent, err, s.read("removed"))
 		}
 	}
-	// The sandbox is gone, for example because creating it failed.
+	// The sandbox is not there, for example because creating it failed.
 	s.put("ps", "")
+	s.Sent = nil
 	if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "no room") {
 		t.Errorf("%v", err)
 	}
@@ -236,7 +241,7 @@ func TestOthersThingsStay(t *testing.T) {
 	s := stage(t)
 	ctx := context.Background()
 	for _, label := range []string{"", "<no value>", "somebody-else"} {
-		s.put("ps", "ahbs-s-2\nahbs-s\n")
+		s.put("ps", "ahbs-s-other\nahbs-s-me123\n")
 		s.put("label", label)
 		if err := s.remove(ctx); err == nil || !strings.Contains(err.Error(), "did not make") {
 			t.Errorf("remove with mark %q: %v", label, err)
@@ -245,12 +250,12 @@ func TestOthersThingsStay(t *testing.T) {
 			t.Errorf("create with mark %q: %v", label, err)
 		}
 	}
-	s.put("ps", "ahbs-s-2\n")
+	s.put("ps", "ahbs-s-other\n")
 	if err := s.remove(ctx); err != nil {
 		t.Errorf("nothing to remove: %v", err)
 	}
 	s.there()
-	s.l.results = t.TempDir() // another copy of the repository
+	s.put("label", "me12399999") // another launcher whose id starts the same
 	if err := s.remove(ctx); err == nil {
 		t.Error("removed another copy's sandbox")
 	}
@@ -262,7 +267,7 @@ func TestOthersThingsStay(t *testing.T) {
 // With one part of somebody else's, none is dropped.
 func TestDropIsAllOrNothing(t *testing.T) {
 	s := stage(t)
-	me, _ := s.l.me()
+	me := s.l.owner
 	var dropped []string
 	p := func(name, handle, owner string) part {
 		return part{name, func(context.Context) (string, string, error) { return handle, owner, nil }, func(_ context.Context, h string) error { dropped = append(dropped, h); return nil }}
@@ -281,16 +286,16 @@ func TestFolderMark(t *testing.T) {
 	s.Disk = t.TempDir()
 	s.sandbox.Node.Disk = s.Disk
 	ctx := context.Background()
-	if err := s.makePlace(ctx, "s", "work", "home"); err != nil {
+	if err := s.makePlace(ctx, s.name(), "work", "home"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.makePlace(ctx, "s"); err == nil {
+	if err := s.makePlace(ctx, s.name()); err == nil {
 		t.Error("made the same folder twice")
 	}
-	me, _ := s.l.me()
+	me := s.l.owner
 	parts := s.parts()
 	handle, owner, err := parts[len(parts)-1].look(ctx)
-	if err != nil || handle != s.Disk+"/ahbs/s" || owner != me {
+	if err != nil || handle != s.Disk+"/ahbs/ahbs-s-me123" || owner != me {
 		t.Errorf("%q %q %v", handle, owner, err)
 	}
 	os.Remove(handle + "/owner")
@@ -313,6 +318,11 @@ func TestLateFeedbackIsNotPassedOn(t *testing.T) {
 	s = stage(t)
 	s.draftDone(feedbackFor + time.Hour)
 	s.judges("In time.")
+	// The clock in the sandbox is an hour slow. That must not matter.
+	for _, p := range []**time.Time{&s.st.Started, &s.st.Draft} {
+		v := (*p).Add(-time.Hour)
+		*p = &v
+	}
 	early := time.Now().Add(-feedbackFor - 50*time.Minute)
 	os.Chtimes(s.path("feedback.md"), early, early)
 	if s.step(settled, 2); s.Feedback != "sent" || !strings.Contains(s.read("sent"), "In time.") {
@@ -353,11 +363,35 @@ func TestCount(t *testing.T) {
 	none, cut := ok(0), ok(5)
 	none.Tokens, cut.Cut = nil, true
 	log(ok(100), ok(200), ok(4000), none, cut, call{At: at, Path: "/v1/models", Status: 200})
+	if b, err := os.ReadFile(s.path("metered.json")); err != nil || !strings.Contains(string(b), `"Helpers": 1`) {
+		t.Error(string(b), err)
+	}
 	if err := s.count(); err != nil || len(s.Notes) != 3 {
 		t.Errorf("%v %q", err, s.Notes)
 	}
+	if b, _ := os.ReadFile(s.path("metered.json")); !strings.Contains(string(b), "came without a token count") {
+		t.Error("the PDF tool would take a total that is too low")
+	}
 	if v := total(); v.Helpers != 0 || v.Total.Fresh != 4305 {
 		t.Errorf("an edited harness log changed the total: %+v", v)
+	}
+}
+
+func TestWorked(t *testing.T) {
+	s := stage(t)
+	s.l.Hours = 4
+	sent, idle := time.Unix(1000, 0), time.Unix(9999, 0)
+	s.Sent, s.gate.last = &sent, sent.Add(90*time.Second)
+	if w := s.worked(); w != "1m30s" {
+		t.Errorf("still going: %s", w)
+	}
+	s.length = time.Hour // cut off with a command still running
+	if w := s.worked(); w != "1h0m0s" {
+		t.Errorf("cut off: %s", w)
+	}
+	s.Idle = &idle // the lead had stopped long before the session ended
+	if w := s.worked(); w != "1m30s" {
+		t.Errorf("stopped by itself: %s", w)
 	}
 }
 
@@ -374,14 +408,14 @@ func TestGaps(t *testing.T) {
 	for i := range full {
 		full[i] = i
 	}
-	if write(full...); gaps(p) != "" {
-		t.Error(gaps(p))
-	}
-	if write(append(full[:100:100], 299)...); gaps(p) == "" {
-		t.Error("200 missing seconds went unnoticed")
-	}
-	if write(); gaps(p) == "" {
-		t.Error("an empty trace went unnoticed")
+	from, to := time.Unix(0, 0), time.Unix(299, 0)
+	for name, c := range map[string]struct {
+		seconds []int
+		gap     bool
+	}{"all of it": {full, false}, "a hole": {append(full[:100:100], full[200:]...), true}, "no beginning": {full[100:], true}, "no end": {full[:200], true}, "nothing": {nil, true}} {
+		if write(c.seconds...); (gaps(p, &from, &to) != "") != c.gap {
+			t.Errorf("%s: %q", name, gaps(p, &from, &to))
+		}
 	}
 }
 
@@ -590,7 +624,7 @@ func TestPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := sandbox{host{round.Node{Name: "server", KubeNode: "server-1", Sandbox: "pod"}, &launcher{Round: r}}, "route-rust-opus-1", "abc"}
+	s := sandbox{host{round.Node{Name: "server", KubeNode: "server-1", Sandbox: "pod"}, &launcher{Round: r, owner: "abcdefgh"}}, "route-rust-opus-1", "abc"}
 	var p struct {
 		Metadata struct{ Name string }
 		Spec     struct {
@@ -606,7 +640,7 @@ func TestPod(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := p.Spec.Containers[0]
-	if p.Metadata.Name != "ahbs-route-rust-opus-1" || p.Spec.NodeSelector["kubernetes.io/hostname"] != "server-1" || p.Spec.AutomountServiceAccountToken == nil || *p.Spec.AutomountServiceAccountToken ||
+	if p.Metadata.Name != "ahbs-route-rust-opus-1-abcde" || p.Spec.NodeSelector["kubernetes.io/hostname"] != "server-1" || p.Spec.AutomountServiceAccountToken == nil || *p.Spec.AutomountServiceAccountToken ||
 		c.Resources.Limits["cpu"] != "8" || c.Resources.Limits["memory"] != "8Gi" || c.Resources.Limits["ephemeral-storage"] != "64Gi" || c.Image != "localhost/ahbs-sandbox:abc" {
 		t.Errorf("%+v", p)
 	}

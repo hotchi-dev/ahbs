@@ -142,20 +142,17 @@ func (h host) place(name string) string {
 	if h.Disk != "" {
 		return h.Disk + "/ahbs/" + name
 	}
-	return "ahbs-" + name
+	return name
 }
 
 // makePlace creates a session's folder or volume with the launcher's mark.
 func (h host) makePlace(ctx context.Context, name string, sub ...string) error {
-	me, err := h.l.me()
-	if err != nil {
-		return err
-	}
+	me := h.l.owner
 	if h.Disk == "" {
 		_, err := output(h.command(ctx, h.engine(), "volume", "create", "--label", "ahbs.owner="+me, h.place(name)))
 		return err
 	}
-	_, err = h.sh(ctx, `d=$1; me=$2; shift 2
+	_, err := h.sh(ctx, `d=$1; me=$2; shift 2
 mkdir -p "$(dirname "$d")" && mkdir "$d" && echo "$me" > "$d/owner" || exit 1
 for s in "$@"; do mkdir "$d/$s" || exit 1; done`, append([]string{h.place(name), me}, sub...)...)
 	return err
@@ -184,7 +181,7 @@ func (h host) hasImage(ctx context.Context, tag string) bool {
 		return ok("sh", "-c", "test -f "+macImages+"/"+tag+".tar")
 	case h.vm():
 		return ok(h.engine(), "image", "inspect", repo+"vmhost:"+tag) &&
-			ok(h.engine(), "run", "--rm", "--network", "none", "-v", h.place("base-"+tag)+":/base:ro", "--entrypoint", "test", repo+"vmhost:"+tag, "-f", "/base/root.qcow2")
+			ok(h.engine(), "run", "--rm", "--network", "none", "-v", h.place("ahbs-base-"+tag)+":/base:ro", "--entrypoint", "test", repo+"vmhost:"+tag, "-f", "/base/root.qcow2")
 	case h.Sandbox == "pod":
 		out, err := output(h.command(ctx, "k3s", "ctr", "images", "ls", "-q", "name=="+repo+"sandbox:"+tag))
 		return err == nil && out != ""
@@ -228,7 +225,7 @@ func (h host) putImage(ctx context.Context, tag string) error {
 		return nil
 	}
 	if h.Disk != "" {
-		if _, err := output(h.command(ctx, "mkdir", "-p", h.place("base-"+tag))); err != nil {
+		if _, err := output(h.command(ctx, "mkdir", "-p", h.place("ahbs-base-"+tag))); err != nil {
 			return err
 		}
 	}
@@ -238,7 +235,7 @@ func (h host) putImage(ctx context.Context, tag string) error {
 	}
 	defer h.command(ctx, h.engine(), "rm", id).Run()
 	return send(h.command(ctx, h.engine(), "export", id), h.command(ctx, h.engine(), "run", "--rm", "-i", "--network", "none",
-		"-v", h.place("base-"+tag)+":/base", "--entrypoint", "vm-disk", repo+"vmhost:"+tag, strconv.Itoa(h.l.DiskGiB)+"G"))
+		"-v", h.place("ahbs-base-"+tag)+":/base", "--entrypoint", "vm-disk", repo+"vmhost:"+tag, strconv.Itoa(h.l.DiskGiB)+"G"))
 }
 
 // colimaStart makes a new VM and leaves the Mac's current Docker context
@@ -248,35 +245,32 @@ func (h host) colimaStart(ctx context.Context, profile string) error {
 	if err := free(ctx, h.Name, []part{p}); err != nil {
 		return err
 	}
-	me, err := h.l.me()
-	if err != nil {
-		return err
-	}
-	_, err = output(h.command(ctx, "colima", "start", profile, "--activate=false", "--runtime", "docker", "--vm-type", "vz", "--mount", "none",
+	_, err := output(h.command(ctx, "colima", "start", profile, "--activate=false", "--runtime", "docker", "--vm-type", "vz", "--mount", "none",
 		"--cpu", strconv.Itoa(h.l.CPUs), "--memory", strconv.Itoa(h.l.MemoryGiB), "--disk", strconv.Itoa(h.l.DiskGiB)))
 	if err == nil {
-		_, err = h.sh(ctx, `echo "$2" > "$HOME/.colima/_lima/colima-$1/ahbs-owner"`, profile, me)
+		_, err = h.sh(ctx, `echo "$2" > "$HOME/.colima/_lima/colima-$1/ahbs-owner"`, profile, h.l.owner)
 	}
-	if err != nil { // it was not there a moment ago, so what is left is ours
+	if err != nil { // the name is this launcher's alone and was free a moment ago
 		err = errors.Join(err, p.drop(context.WithoutCancel(ctx), profile))
 	}
 	return err
 }
 
 func (h host) putMacImage(ctx context.Context, tag, arch string) error {
-	builder := []part{h.colimaPart("ahbs-build")}
+	profile := h.l.named("build")
+	builder := []part{h.colimaPart(profile)}
 	if err := h.drop(ctx, builder); err != nil { // left by a build that was cut off
 		return err
 	}
-	if err := h.colimaStart(ctx, "ahbs-build"); err != nil {
+	if err := h.colimaStart(ctx, profile); err != nil {
 		return err
 	}
 	defer func() { h.drop(context.WithoutCancel(ctx), builder) }()
-	docker := []string{"docker", "--context", "colima-ahbs-build"}
+	docker := []string{"docker", "--context", "colima-" + profile}
 	if err := h.l.build(ctx, h, docker, "sandbox", tag, arch); err != nil {
 		return err
 	}
-	_, err := output(h.command(ctx, "sh", "-c", "mkdir -p "+macImages+" && cd "+macImages+" && docker --context colima-ahbs-build save -o "+tag+".part "+repo+"sandbox:"+tag+" && mv "+tag+".part "+tag+".tar"))
+	_, err := output(h.command(ctx, "sh", "-c", "mkdir -p "+macImages+" && cd "+macImages+" && docker --context colima-"+profile+" save -o "+tag+".part "+repo+"sandbox:"+tag+" && mv "+tag+".part "+tag+".tar"))
 	return err
 }
 
@@ -286,13 +280,12 @@ type sandbox struct {
 	id, tag string
 }
 
-func (s sandbox) name() string    { return "ahbs-" + s.id }
-func (s sandbox) profile() string { return "ahbs-" + s.id }
+func (s sandbox) name() string { return s.l.named(s.id) }
 
 // docker is the engine command for this sandbox.
 func (s sandbox) docker(args ...string) []string {
 	if s.colima() {
-		return append([]string{"docker", "--context", "colima-" + s.profile()}, args...)
+		return append([]string{"docker", "--context", "colima-" + s.name()}, args...)
 	}
 	return append([]string{s.engine()}, args...)
 }
@@ -331,11 +324,8 @@ func (s sandbox) create(ctx context.Context) error {
 	if err := free(ctx, s.Name, s.parts()); err != nil {
 		return err
 	}
-	me, err := s.l.me()
-	if err != nil {
-		return err
-	}
-	r := s.l.Round
+	r, me := s.l.Round, s.l.owner
+	var err error
 	run := []string{"run", "-d", "--name", s.name(), "--label", "ahbs=" + s.id, "--label", "ahbs.owner=" + me, "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
 	switch {
 	case s.Sandbox == "pod":
@@ -344,29 +334,29 @@ func (s sandbox) create(ctx context.Context) error {
 		_, err = output(c)
 		return err
 	case s.vm():
-		if err := s.makePlace(ctx, s.id); err != nil {
+		if err := s.makePlace(ctx, s.name()); err != nil {
 			return err
 		}
 		run = append(run, "--device", "/dev/kvm", "-e", "CPUS="+strconv.Itoa(r.CPUs), "-e", "MEMORY_MIB="+strconv.Itoa(r.MemoryGiB*1024),
-			"-v", s.place("base-"+s.tag)+":/base:ro", "-v", s.place(s.id)+":/session", repo+"vmhost:"+s.tag)
+			"-v", s.place("ahbs-base-"+s.tag)+":/base:ro", "-v", s.place(s.name())+":/session", repo+"vmhost:"+s.tag)
 		_, err = output(s.command(ctx, s.docker(run...)...))
 		return err
 	}
 	memory := r.MemoryGiB * 1024
 	if s.colima() {
-		if err := s.colimaStart(ctx, s.profile()); err != nil {
+		if err := s.colimaStart(ctx, s.name()); err != nil {
 			return err
 		}
-		if _, err := output(s.command(ctx, "sh", "-c", "docker --context colima-"+s.profile()+" load -i "+macImages+"/"+s.tag+".tar")); err != nil {
+		if _, err := output(s.command(ctx, "sh", "-c", "docker --context colima-"+s.name()+" load -i "+macImages+"/"+s.tag+".tar")); err != nil {
 			return err
 		}
 		memory -= 512 // the VM itself needs some of its share
 	} else if s.Disk != "" {
-		if err := s.makePlace(ctx, s.id, "work", "home", "tmp"); err != nil {
+		if err := s.makePlace(ctx, s.name(), "work", "home", "tmp"); err != nil {
 			return err
 		}
 		for _, m := range []string{"work:/work", "home:/home/agent", "tmp:/tmp"} {
-			run = append(run, "-v", s.place(s.id)+"/"+m)
+			run = append(run, "-v", s.place(s.name())+"/"+m)
 		}
 	}
 	for c := range strings.SplitSeq(caps, ",") {
@@ -429,10 +419,11 @@ func (s sandbox) ready(ctx context.Context) error {
 
 // boxState mirrors what box prints.
 type boxState struct {
-	T3, Stopped, Linked bool
-	Started, Draft, End *time.Time
-	Copied, Errors      []string
-	T3Exits             int
+	T3, Stopped, Linked                 bool
+	Started, Draft, DraftOf, End, Ended *time.Time
+	Copied, Errors                      []string
+	T3Exits                             int
+	raw                                 string
 }
 
 func (s sandbox) ctl(ctx context.Context, path string) (st boxState, err error) {
@@ -440,6 +431,7 @@ func (s sandbox) ctl(ctx context.Context, path string) (st boxState, err error) 
 	if err == nil {
 		err = json.Unmarshal([]byte(out), &st)
 	}
+	st.raw = out
 	return st, err
 }
 
@@ -451,16 +443,20 @@ func (s sandbox) status(ctx context.Context) (boxState, error) {
 
 const (
 	largestFile = 5 << 30  // of a session. box keeps a copy of the project below 4 GiB
-	keepFree    = 10 << 30 // on the launcher's disk, whatever the sessions bring
+	atOnce      = 4        // files on their way to this computer
+	keepFree    = 10 << 30 // on its disk, whatever the sessions bring
 )
 
-// roomFor refuses to fill this computer's disk.
+var arriving = newRoom(atOnce)
+
+// roomFor refuses to fill this computer's disk, even if every file that is on
+// its way turns out as large as it may be.
 func roomFor(dir string) error {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil {
 		return err
 	}
-	if n := uint64(st.Bavail) * uint64(st.Bsize); n < keepFree {
+	if n := uint64(st.Bavail) * uint64(st.Bsize); n < keepFree+atOnce*largestFile {
 		return fmt.Errorf("only %d GiB are free in %s on this computer", n>>30, dir)
 	}
 	return nil
@@ -481,6 +477,10 @@ func (l *limited) Write(b []byte) (int, error) {
 // fetch saves a command's output as a file. A partial file never gets the
 // final name.
 func (s sandbox) fetch(ctx context.Context, dst string, argv ...string) error {
+	if err := arriving.take(ctx, 1); err != nil {
+		return err
+	}
+	defer arriving.give(1)
 	if err := roomFor(filepath.Dir(dst)); err != nil {
 		return err
 	}

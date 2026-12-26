@@ -117,7 +117,8 @@ your own subagents.
 - You are not root. /opt/ahbs/versions.txt lists the installed tools. Package
   managers and downloads work over HTTPS. Nothing else on the network does.
 %[4]s
-End with a short report: what works, how you checked it and what is missing.
+End with a short report, before the time is up: what works, how you checked it
+and what is missing.
 `
 
 const prompt = "Read AGENTS.md and complete the assignment."

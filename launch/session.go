@@ -59,6 +59,7 @@ type session struct {
 	lock     *os.File
 	unlink   context.CancelFunc // of the connection that is up
 	fetching atomic.Bool        // the draft
+	length   time.Duration      // of the session, once it is over
 	temp     bool               // not part of the round
 	quiet    int                // looks in a row that found nothing running
 	gate     *gate
@@ -320,7 +321,9 @@ func (s *session) have(n string) bool {
 // watch looks after a running session until it is over and says why it ended.
 func (s *session) watch(ctx context.Context) (why string, err error) {
 	lost := time.Time{}
-	defer func() { // the draft may still be on its way
+	ctx, stop := context.WithCancel(ctx)
+	defer func() { // whoever saves the session fetches the draft again
+		stop()
 		for s.fetching.Load() {
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -357,7 +360,7 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 				if err := s.fetch(ctx, s.path("draft.tar.gz"), "cat", "/var/ahbs/draft.tar.gz"); err != nil {
 					s.say("%v", err)
 				} else {
-					s.say("the draft is ready for the judges: %s", s.path("draft.tar.gz"))
+					s.say("the draft is ready for the judges: %s%s", s.path("draft.tar.gz"), late(st))
 				}
 			}()
 		}
@@ -438,11 +441,23 @@ func (s *session) step(ctx context.Context, st boxState, t thread) (done string,
 	return "", nil
 }
 
+// late says when a draft shows more than two hours of work.
+func late(st boxState) string {
+	if st.Draft == nil || st.DraftOf == nil || st.DraftOf.Sub(*st.Draft) < time.Minute {
+		return ""
+	}
+	return fmt.Sprintf(" (copied %s late, because an earlier copy failed)", st.DraftOf.Sub(*st.Draft).Round(time.Second))
+}
+
 // inTime says whether the judges handed in their notes before the time for that
 // was over. When they are delivered, which can be later, does not matter.
 func (s *session) inTime(st boxState) bool {
 	i, err := os.Stat(s.path("feedback.md"))
-	return err == nil && !i.ModTime().After(st.Draft.Add(feedbackFor))
+	if err != nil || s.Sent == nil {
+		return err == nil
+	}
+	// The file has the time of this computer, so the deadline must too.
+	return !i.ModTime().After(s.Sent.Add(st.Draft.Sub(*st.Started) + feedbackFor))
 }
 
 // logs packs the harness's and T3 Code's own records, for the judges.
@@ -465,7 +480,13 @@ func (s *session) collect(ctx context.Context) (short bool, err error) {
 	if !slices.Contains(st.Copied, "entry") {
 		return false, fmt.Errorf("the entry could not be copied: %s", strings.Join(st.Errors, "; "))
 	}
-	must := []string{"entry.tar.gz", "resources.jsonl", "state.json"}
+	if st.Started != nil && st.Ended != nil {
+		s.length = st.Ended.Sub(*st.Started)
+	}
+	if err := whole.Write(s.path("state.json"), []byte(st.raw), 0o600); err != nil {
+		return false, err
+	}
+	must := []string{"entry.tar.gz", "resources.jsonl"}
 	if slices.Contains(st.Copied, "draft") && !s.have("draft.tar.gz") {
 		must = append(must, "draft.tar.gz")
 	}
@@ -481,7 +502,10 @@ func (s *session) collect(ctx context.Context) (short bool, err error) {
 	if st.Draft != nil && time.Now().After(*st.Draft) && !s.have("draft.tar.gz") {
 		s.Notes = append(s.Notes, "there is no draft")
 	}
-	if n := gaps(s.path("resources.jsonl")); n != "" {
+	if l := late(st); l != "" {
+		s.Notes = append(s.Notes, "the draft is late"+l)
+	}
+	if n := gaps(s.path("resources.jsonl"), st.Started, st.Ended); n != "" {
 		s.Notes = append(s.Notes, n)
 	}
 	for n, argv := range map[string][]string{
@@ -506,26 +530,25 @@ func (s *session) collect(ctx context.Context) (short bool, err error) {
 	return short, s.count()
 }
 
-// gaps says when the trace has fewer samples than seconds.
-func gaps(path string) string {
+// gaps says when the trace has fewer samples than the session had seconds.
+func gaps(path string, from, to *time.Time) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return err.Error()
 	}
 	defer f.Close()
-	var first, last time.Time
+	if from == nil || to == nil {
+		return "the trace cannot be compared with the session's times"
+	}
 	n := 0
 	for in := bufio.NewScanner(f); in.Scan(); {
 		var v struct{ At time.Time }
-		if json.Unmarshal(in.Bytes(), &v) == nil && !v.At.IsZero() {
-			if n++; first.IsZero() {
-				first = v.At
-			}
-			last = v.At
+		if json.Unmarshal(in.Bytes(), &v) == nil && !v.At.Before(*from) && !v.At.After(*to) {
+			n++
 		}
 	}
-	if span := last.Sub(first).Seconds(); n < 2 || float64(n) < span*0.95-3 {
-		return fmt.Sprintf("the trace has %d samples for %.0f seconds", n, span)
+	if want := to.Sub(*from).Seconds(); float64(n) < want*0.95-3 {
+		return fmt.Sprintf("the trace has %d samples for a session of %.0f seconds", n, want)
 	}
 	return ""
 }
@@ -534,6 +557,9 @@ func gaps(path string) string {
 // has the shape of usage.json, the harness's own count. Only the harness knows
 // what helpers used, so that part comes from there, if the totals agree.
 func (s *session) count() error {
+	if err := errors.Join(s.gate.log("models", nil), s.gate.log("web", nil)); err != nil {
+		return err
+	}
 	cs, err := calls(s.path("models.jsonl"))
 	if err != nil {
 		return err
@@ -554,10 +580,12 @@ func (s *session) count() error {
 		}
 	}
 	if unknown > 0 {
-		s.Notes = append(s.Notes, fmt.Sprintf("%d of %d answers came without a token count", unknown, len(cs)))
+		// The PDF tool refuses a count with something unread: it is too low.
+		mine.Unread = append(mine.Unread, fmt.Sprintf("%d of %d answers came without a token count", unknown, len(cs)))
+		s.Notes = append(s.Notes, mine.Unread...)
 	}
 	if cut > 0 {
-		s.Notes = append(s.Notes, fmt.Sprintf("%d of %d answers were broken off by the session, so their last tokens are not counted", cut, len(cs)))
+		s.Notes = append(s.Notes, fmt.Sprintf("%d of %d answers were broken off, so their last tokens are not counted", cut, len(cs)))
 	}
 	var theirs file
 	if b, err := os.ReadFile(s.path("usage.json")); err != nil || json.Unmarshal(b, &theirs) != nil {
@@ -574,9 +602,13 @@ func (s *session) count() error {
 	return whole.Write(s.path("metered.json"), append(b, '\n'), 0o600)
 }
 
-// worked is the time from the prompt to the last answer of a model, within the
-// limit, all by this computer's clock.
+// worked is the time from the prompt to the last answer of a model, by this
+// computer's clock. A lead that was cut off while something was still running
+// had worked until then.
 func (s *session) worked() string {
+	if s.Idle == nil && s.length > 0 {
+		return s.length.Round(time.Second).String()
+	}
 	last := s.gate.lastAnswer()
 	if s.Sent == nil || last.Before(*s.Sent) {
 		return ""

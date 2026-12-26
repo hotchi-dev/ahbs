@@ -42,6 +42,7 @@ type launcher struct {
 	round.Round
 	options
 	root, results string // the repository, and results/ in it
+	owner         string // the id of this launcher
 }
 
 func main() {
@@ -76,6 +77,9 @@ func run() error {
 		return err
 	}
 	if l.results, err = filepath.Abs(l.results); err != nil {
+		return err
+	}
+	if l.owner, err = ownerIn(l.results); err != nil {
 		return err
 	}
 	if l.node != "" && !slices.ContainsFunc(l.Nodes, func(n round.Node) bool { return n.Name == l.node }) {

@@ -171,7 +171,7 @@ data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":3,"
 
 data: {"type":"content_block_delta","delta":{"text":"the \\"usage\\" of words"}}
 
-data: {"type":"message_delta","delta":{},"usage":{"input_tokens":3,"cache_creation_input_tokens":500,"cache_read_input_tokens":9000,"output_tokens":42}}
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":3,"cache_creation_input_tokens":500,"cache_read_input_tokens":9000,"output_tokens":42}}
 `, usage.Tokens{Fresh: 3, CacheRead: 9000, CacheWrite: 100, CacheWriteLong: 400, Output: 42}},
 		"openai": {`data: {"type":"response.created","response":{"usage":null}}
 
@@ -179,19 +179,24 @@ data: {"type":"response.completed","response":{"usage":{"input_tokens":1000,"inp
 `, usage.Tokens{Fresh: 300, CacheRead: 700, Output: 50, Reasoning: 20}},
 		"google": {`data: {"candidates":[{}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":60}}
 
-data: {"candidates":[{}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":60,"candidatesTokenCount":9,"thoughtsTokenCount":5}}`, usage.Tokens{Fresh: 40, CacheRead: 60, Output: 14, Reasoning: 5}},
-		"not streamed":         {`{"id":"x","usage":{"input_tokens":5,"output_tokens":6}}`, usage.Tokens{Fresh: 5, Output: 6}},
-		"google, in one piece": {"{\n  \"candidates\": [],\n  \"usageMetadata\": {\n    \"promptTokenCount\": 8,\n    \"candidatesTokenCount\": 2\n  }\n}\n", usage.Tokens{Fresh: 8, Output: 2}},
-		"google, as a list":    {"[{\"usageMetadata\": {\"promptTokenCount\": 8}}\n,\r\n{\"usageMetadata\": {\"promptTokenCount\": 8, \"candidatesTokenCount\": 4}}\n]", usage.Tokens{Fresh: 8, Output: 4}},
-		"none":                 {"data: [DONE]\n\n", usage.Tokens{}},
+data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":60,"candidatesTokenCount":9,"thoughtsTokenCount":5}}`, usage.Tokens{Fresh: 40, CacheRead: 60, Output: 14, Reasoning: 5}},
+		"not streamed":          {`{"id":"x","usage":{"input_tokens":5,"output_tokens":6}}`, usage.Tokens{Fresh: 5, Output: 6}},
+		"google, in one piece":  {"{\n  \"candidates\": [],\n  \"usageMetadata\": {\n    \"promptTokenCount\": 8,\n    \"candidatesTokenCount\": 2\n  }\n}\n", usage.Tokens{Fresh: 8, Output: 2}},
+		"google, as a list":     {"[{\"usageMetadata\": {\"promptTokenCount\": 8}}\n,\r\n{\"usageMetadata\": {\"promptTokenCount\": 8, \"candidatesTokenCount\": 4}}\n]", usage.Tokens{Fresh: 8, Output: 4}},
+		"cut, before any count": {"data: [DONE]\n\n", usage.Tokens{}},
+		"cut, in one piece":     {`{"id":"x","usage":{"input_tokens":5,`, usage.Tokens{}},
+		"cut, anthropic": {`data: {"type":"message_start","message":{"stop_reason":null,"usage":{"input_tokens":3,"output_tokens":1}}}
+
+data: {"type":"content_block_delta","delta":{"text":"it sends \\"message_stop\\" and \\"stop_reason\\":\\"x\\" at the end"}}
+`, usage.Tokens{Fresh: 3, Output: 1}},
 	} {
 		for _, step := range []int{1, 7, 1 << 20} { // replies arrive in pieces of any size
 			var m meter
 			for b := []byte(c.reply); len(b) > 0; b = b[min(step, len(b)):] {
 				m.Write(b[:min(step, len(b))])
 			}
-			if got := m.total(); got != c.want {
-				t.Errorf("%s in steps of %d: %+v, want %+v", name, step, got, c.want)
+			if got, whole := m.total(); got != c.want || whole == strings.HasPrefix(name, "cut") {
+				t.Errorf("%s in steps of %d: %+v, whole %t, want %+v", name, step, got, whole, c.want)
 			}
 		}
 	}
@@ -305,5 +310,26 @@ func TestLastAnswer(t *testing.T) {
 	g.answered(call{At: at(200), Status: 200, Path: "/v1/models"})
 	if !g.lastAnswer().Equal(at(105)) {
 		t.Error(g.lastAnswer())
+	}
+}
+
+// What cannot be written is written later, so no tokens get lost.
+func TestLogKeepsWhatItCannotWrite(t *testing.T) {
+	g, _, dir := upstream(t)
+	p := filepath.Join(dir, "models.jsonl")
+	if err := os.MkdirAll(p+"/in-the-way", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ask(g, "POST", "/v1/messages", `{"model":"model-a"}`)
+	if err := g.log("models", nil); err == nil {
+		t.Fatal("nobody would know")
+	}
+	os.RemoveAll(p)
+	ask(g, "POST", "/v1/messages", `{"model":"model-b"}`)
+	if err := g.log("models", nil); err != nil {
+		t.Fatal(err)
+	}
+	if cs, err := calls(p); err != nil || len(cs) != 2 || cs[0].Model != "model-a" || cs[1].Model != "model-b" {
+		t.Errorf("%+v %v", cs, err)
 	}
 }

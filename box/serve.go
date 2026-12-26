@@ -27,9 +27,6 @@ import (
 	"github.com/hotchi-dev/ahbs/internal/whole"
 )
 
-// grace is how long a session may still talk after its last tool call.
-var grace = 5 * time.Minute
-
 // State is what `box ctl status` prints. It survives a restart of box.
 type State struct {
 	T3      bool       // T3 Code should be running
@@ -37,7 +34,9 @@ type State struct {
 	Draft   *time.Time `json:",omitempty"` // when the draft is copied
 	End     *time.Time `json:",omitempty"` // when the entry is copied
 	Copied  []string   // snapshots that exist
-	Stopped bool       // the agent's processes were ended
+	Stopped bool       // the session is over, and so are the agent's processes
+	Ended   *time.Time `json:",omitempty"` // when that was
+	DraftOf *time.Time `json:",omitempty"` // the moment the draft shows, later than Draft if a copy failed
 	Errors  []string   `json:",omitempty"`
 	T3Exits int        // times T3 Code had to be started again
 	Linked  bool       // the launcher is connected
@@ -50,7 +49,7 @@ type box struct {
 	conn   *pipe.Conn     // the one link uses
 	up     chan struct{}  // closed while a launcher is connected
 	drafts sync.Mutex     // held while the draft is copied
-	ending sync.Mutex     // held while the entry is copied
+	ending sync.Mutex     // held while the session ends
 	tasks  sync.WaitGroup // copies and the end, which run on the side
 	start  sync.Once      // T3 Code
 }
@@ -317,7 +316,7 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(b.get())
 }
 
-// The time a copy may take. The agent stands still for that of the entry.
+// The time a copy may take.
 var (
 	draftTime = 10 * time.Minute
 	entryTime = 10 * time.Minute
@@ -327,10 +326,10 @@ var (
 // largest is the most a copy may have. The launcher takes a little more.
 var largest int64 = 4 << 30
 
-// times starts the copies when they are due and ends the session. It does not
-// wait for a copy itself, so none can hold up what comes after it.
+// times starts the draft when it is due and ends the session. It does not wait
+// for a copy itself, so none can hold up the end.
 func (b *box) times(ctx context.Context) {
-	var draft, entry, end atomic.Bool // under way
+	var draft, end atomic.Bool // under way
 	next := time.Time{}
 	for tick := time.NewTicker(200 * time.Millisecond); ; {
 		select {
@@ -339,17 +338,14 @@ func (b *box) times(ctx context.Context) {
 		case <-tick.C:
 		}
 		s, now := b.get(), time.Now()
-		if s.Started == nil || s.Stopped {
+		if s.Started == nil {
 			continue
 		}
-		if now.After(*s.Draft) && now.Before(*s.End) && now.After(next) && !slices.Contains(s.Copied, "draft") && draft.CompareAndSwap(false, true) {
+		if !s.Stopped && now.After(*s.Draft) && now.Before(*s.End) && now.After(next) && !slices.Contains(s.Copied, "draft") && draft.CompareAndSwap(false, true) {
 			next = now.Add(30 * time.Second) // when this one fails
 			b.tasks.Go(func() { b.draft(); draft.Store(false) })
 		}
-		if now.After(*s.End) && entry.CompareAndSwap(false, true) {
-			b.tasks.Go(b.entry)
-		}
-		if now.After(s.End.Add(grace)) && end.CompareAndSwap(false, true) {
+		if now.After(*s.End) && end.CompareAndSwap(false, true) {
 			b.tasks.Go(b.finish)
 		}
 	}
@@ -358,40 +354,31 @@ func (b *box) times(ctx context.Context) {
 func (b *box) draft() {
 	b.drafts.Lock()
 	defer b.drafts.Unlock()
-	if !slices.Contains(b.get().Copied, "draft") {
-		b.copy("draft", false, draftTime)
-	}
-}
-
-// entry copies the project while every process of the agent stands still, so
-// it is one state of the project, the one at that moment. They go on afterwards
-// for a last report, which no longer changes the entry.
-func (b *box) entry() {
-	b.ending.Lock()
-	defer b.ending.Unlock()
-	if slices.Contains(b.get().Copied, "entry") {
+	if slices.Contains(b.get().Copied, "draft") {
 		return
 	}
-	held, left := hold()
-	defer func() {
-		for _, p := range held {
-			syscall.Kill(p, syscall.SIGCONT)
-		}
-	}()
-	if left > 0 {
-		b.trouble("copy the entry", fmt.Errorf("%d processes went on during the copy", left))
-	}
-	if !b.copy("entry", false, entryTime) && b.copy("entry", true, slimTime) {
-		b.trouble("copy the entry", errors.New("files over 20 MB were left out"))
+	now := time.Now().UTC()
+	if b.copy("draft", false, draftTime) {
+		b.set(func(s *State) { s.DraftOf = &now })
 	}
 }
 
-// finish ends the session: first the entry, which has a time limit, then the
-// agent, whatever else is going on.
+// finish ends the session. The agent's processes go first and at once, so
+// nothing changes the project, uses a model or runs any longer than the rest of
+// the round. Then there is all the time that copying the entry needs.
 func (b *box) finish() {
-	b.entry()
-	b.set(func(s *State) { s.Stopped = true })
-	killAgent()
+	b.ending.Lock()
+	defer b.ending.Unlock()
+	if s := b.get(); !s.Stopped {
+		now := time.Now().UTC()
+		b.set(func(s *State) { s.Stopped, s.Ended = true, &now }) // T3 Code is not started again
+	}
+	if left := killAgent(); left > 0 {
+		b.trouble("end the session", fmt.Errorf("%d processes are still there", left))
+	}
+	if !slices.Contains(b.get().Copied, "entry") && !b.copy("entry", false, entryTime) && b.copy("entry", true, slimTime) {
+		b.trouble("copy the entry", errors.New("files over 20 MB were left out"))
+	}
 	b.drafts.Lock() // the caller may want the draft next
 	b.drafts.Unlock()
 }
@@ -514,9 +501,8 @@ func listening(limit time.Duration) error {
 	}
 }
 
-// agents lists the agent's processes. With moving set it leaves out those that
-// stand still.
-func agents(moving bool) (pids []int) {
+// agents lists the agent's processes, without the copies box makes.
+func agents() (pids []int) {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
 		i, err := os.Stat(d)
@@ -532,7 +518,7 @@ func agents(moving bool) (pids []int) {
 			continue
 		}
 		f := strings.Fields(string(b[end+1:])) // state, parent, group, session
-		if len(f) < 4 || f[0] == "Z" || f[0] == "X" || moving && f[0] == "T" {
+		if len(f) < 4 || f[0] == "Z" || f[0] == "X" {
 			continue
 		}
 		if sid, _ := strconv.Atoi(f[3]); isOurs(sid) {
@@ -547,43 +533,20 @@ func agents(moving bool) (pids []int) {
 
 func isOurs(sid int) bool { _, ok := ours.Load(sid); return ok }
 
-func signalAgent(sig syscall.Signal) {
-	if os.Getuid() == 0 {
-		for _, p := range agents(false) {
-			syscall.Kill(p, sig)
-		}
-	}
-}
-
-// hold stops the agent's processes and returns them. One that starts while it
-// looks is caught by the next look. left counts those that did not stop.
-func hold() (held []int, left int) {
+// killAgent ends every process of the agent and returns how many would not go.
+// One that starts while it looks is caught by the next look.
+func killAgent() (left int) {
 	if os.Getuid() != 0 {
-		return
+		return 0
 	}
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		moving := agents(true)
-		if len(moving) == 0 || time.Now().After(end) {
-			return held, len(moving)
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		now := agents()
+		if len(now) == 0 || time.Now().After(end) {
+			return len(now)
 		}
-		for _, p := range moving {
-			if !slices.Contains(held, p) {
-				held = append(held, p)
-			}
-			syscall.Kill(p, syscall.SIGSTOP)
+		for _, p := range now {
+			syscall.Kill(p, syscall.SIGKILL)
 		}
-	}
-}
-
-// killAgent ends every process of the agent's user.
-func killAgent() {
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL, syscall.SIGKILL} {
-		if os.Getuid() != 0 || len(agents(false)) == 0 {
-			return
-		}
-		signalAgent(sig)
-		signalAgent(syscall.SIGCONT)
-		time.Sleep(3 * time.Second)
 	}
 }
 

@@ -101,10 +101,10 @@ While a wave runs:
   the launcher, and nothing private. Pods use the cluster's network, so apply
   [`nodes/k3s.yaml`](nodes/k3s.yaml) first.
 - **Its own clockwork.** `box` runs as root inside, out of the agent's reach. It
-  records CPU and memory every second, copies the project at 2:00 and at 4:00,
-  and ends the agent's processes 5 minutes later, launcher or not.
-- **Marked.** Everything the launcher makes on a node carries its id, which is in
-  `results/owner`. It deletes only what has that mark.
+  records CPU and memory every second and copies the project at 2:00. At 4:00 it
+  ends the agent's processes and copies the project again, launcher or not.
+- **Marked.** Everything the launcher makes on a node has its id, which is in
+  `results/owner`, in its name and on it. It deletes only what has that mark.
 - **Not root for the agent.** Packages come from each language's own manager.
 
 A `vm` on Linux needs Docker and `/dev/kvm`, nothing else. Disk use is limited
@@ -152,7 +152,8 @@ sent each time. To use the clock elsewhere, write `clock config HARNESS` to:
 
 - Tested with real models: a two-minute rehearsal of each lead in T3 Code, from
   the prompt over the draft, the judges' feedback and the clock to the saved
-  entry, with one subagent each.
+  entry, with one subagent each. The launcher's token counts were the same as
+  the harnesses'. Two leads were stopped by a short time limit while they worked.
 - Tested without a model: `launch check` on VMs under Linux, on containers with
   Podman, and on Colima VMs on an Apple silicon Mac. With `-full`, ten VMs and
   four containers at once.

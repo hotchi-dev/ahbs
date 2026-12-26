@@ -241,7 +241,7 @@ func TestDraftAndEntry(t *testing.T) {
 			t.Errorf("%s was copied", n)
 		}
 	}
-	if s := b.get(); s.Stopped || len(s.Errors) > 0 || len(s.Copied) != 2 {
+	if s := b.get(); !s.Stopped || s.Ended == nil || s.Ended.Sub(*s.End) > time.Second || len(s.Errors) > 0 || len(s.Copied) != 2 {
 		t.Errorf("%+v", s)
 	}
 	if w := post(b, "finish"); w.Code != 200 || !b.get().Stopped || len(b.get().Copied) != 2 {
@@ -297,7 +297,7 @@ func TestAFailedCopyIsNotDone(t *testing.T) {
 	os.RemoveAll(varDir + "/draft.tar.gz.part")
 	b.draft()
 	b.draft()
-	if s := b.get(); !slices.Equal(s.Copied, []string{"draft"}) || names(t, varDir+"/draft.tar.gz")["project/a.txt"] != "x" {
+	if s := b.get(); !slices.Equal(s.Copied, []string{"draft"}) || s.DraftOf == nil || time.Since(*s.DraftOf) > 5*time.Second || names(t, varDir+"/draft.tar.gz")["project/a.txt"] != "x" {
 		t.Errorf("%+v", s)
 	}
 }
@@ -305,9 +305,6 @@ func TestAFailedCopyIsNotDone(t *testing.T) {
 // A draft that hangs may hold up neither the entry nor the end.
 func TestNothingMovesTheEnd(t *testing.T) {
 	b := place(t)
-	old := grace
-	grace = 300 * time.Millisecond
-	defer func() { grace = old }()
 	put(t, work+"/a.txt", "x")
 	b.drafts.Lock() // as if it were still being copied
 	if w := post(b, "start?draft=100ms&end=500ms"); w.Code != 200 {
@@ -331,7 +328,7 @@ func TestCopiesAreLimited(t *testing.T) {
 	rand.Read(raw)
 	put(t, work+"/big.bin", string(raw))
 	put(t, work+"/main.go", "kept")
-	b.entry()
+	b.finish()
 	got := names(t, varDir+"/entry.tar.gz")
 	if s := b.get(); !slices.Equal(s.Copied, []string{"entry"}) || got["project/main.go"] != "kept" || got["project/big.bin"] != "" || !strings.Contains(strings.Join(s.Errors, " "), "over 20 MB") {
 		t.Errorf("%+v, %d files", s, len(got))
@@ -355,7 +352,7 @@ func TestOddNamesAreCopied(t *testing.T) {
 	}
 	os.Mkdir(work+"/empty", 0o755)
 	os.Symlink("/etc/passwd", work+"/link")
-	b.entry()
+	b.finish()
 	got := names(t, varDir+"/entry.tar.gz")
 	for _, n := range []string{"a b", "-rf", "line\nbreak", "ü"} {
 		if got["project/"+n] != n {

@@ -142,7 +142,8 @@ func (l *launcher) check(ctx context.Context) error {
 		}
 		s.say("no key in the sandbox")
 		// The end of a session, with a time limit of seconds. A program changes
-		// two files all the time. Copies of a project that stands still agree.
+		// two files all the time. If it had lived on during the copy, they would
+		// not agree.
 		if _, err := output(s.agent(ctx, "sh", "-c", busy)); err != nil {
 			return err
 		}
@@ -161,10 +162,6 @@ func (l *launcher) check(ctx context.Context) error {
 		}
 		if !slices.Contains(st.Copied, "draft") || !slices.Contains(st.Copied, "entry") || len(st.Errors) > 0 {
 			return fmt.Errorf("draft and entry were not copied: %+v %v", st, err)
-		}
-		// The agent went on after the copy, for its last report.
-		if out, err := output(s.agent(ctx, "sh", "-c", "x=$(cat first); sleep 1; [ \"$x\" != \"$(cat first)\" ] && echo yes")); err != nil || out != "yes" {
-			return fmt.Errorf("the agent did not go on after the copy: %q %v", out, err)
 		}
 		if _, err := s.collect(ctx); err != nil {
 			return err
