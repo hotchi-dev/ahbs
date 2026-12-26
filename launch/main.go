@@ -5,6 +5,7 @@
 //	launch check  [-node N] [-full]    test an empty sandbox on each node, or a full wave of them, without a model
 //	launch trial  -node N [-model M]   a two-minute rehearsal with each model, to test the whole path
 //	launch run    -wave W|-only IDS    run sessions, or pick up the ones that are running
+//	launch judge  -wave W|-only IDS    have the saved entries of finished sessions judged
 //	launch status                      where every session is
 //	launch open     ID                 show a session in the browser
 //	launch feedback ID FILE            give a session the judges' feedback on its draft
@@ -54,7 +55,7 @@ func main() {
 
 func run() error {
 	if len(os.Args) < 2 {
-		return errors.New("usage: launch image|check|trial|run|status|open|feedback|finish (see the top of launch/main.go)")
+		return errors.New("usage: launch image|check|trial|run|judge|status|open|feedback|finish (see the top of launch/main.go)")
 	}
 	l := &launcher{}
 	fs := flag.NewFlagSet("launch "+os.Args[1], flag.ExitOnError)
@@ -96,6 +97,8 @@ func run() error {
 		return l.trial(ctx)
 	case "run":
 		return l.run(ctx)
+	case "judge":
+		return l.judge(ctx)
 	case "status":
 		return l.status(ctx)
 	case "open":

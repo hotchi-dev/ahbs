@@ -30,6 +30,10 @@ case "$*" in
 "run -d"*) echo "no room" >&2; exit 1 ;;
 "rm -f"*) echo "$*" >> "$FAKE/removed"; : > "$FAKE/ps" ;;
 *"thread send"*) [ -e "$FAKE/deaf" ] && exit 1; cat >> "$FAKE/sent"; echo >> "$FAKE/sent" ;;
+*"box judge tar "*) cat > /dev/null ;;
+*"/judge/checks/run"*) cat "$FAKE/checks" ;;
+*"opinion.json"*) cat "$FAKE/opinion" ;;
+*"box judge "*) cat > /dev/null ;;
 *"ctl go"*) echo "$*" | sed 's/.*ctl //' >> "$FAKE/ctl"; [ -e "$FAKE/mute" ] && exit 1; echo '{}' ;;
 *" ctl "*) echo "$*" | sed 's/.*ctl //' >> "$FAKE/ctl"; echo '{}' ;;
 *"thread show"*) if [ -e "$FAKE/show" ]; then cat "$FAKE/show"; else echo '{}'; fi ;;

@@ -46,6 +46,14 @@ func main() {
 		fs.Parse(os.Args[2:])
 		fail(c.start(*project))
 	case "hook":
+		if os.Getuid() == judge { // they use the same harnesses, but have no turns
+			fmt.Println("{}")
+			return
+		}
+		if os.Getuid() == judge { // they use the same harnesses, but have no turns
+			fmt.Println("{}")
+			return
+		}
 		// A broken clock must never stop an agent, so problems go to a log
 		// and the hook answers with nothing.
 		if err := c.hook(arg, os.Stdin, os.Stdout); err != nil {
@@ -82,6 +90,8 @@ func main() {
 		fail(fmt.Errorf("unknown command %q", os.Args[1]))
 	}
 }
+
+const judge = 10002 // the user, see box/main.go
 
 func fail(err error) {
 	if err != nil {

@@ -68,6 +68,9 @@ type session struct {
 	quiet    int                // looks in a row that found nothing running
 	gate     *gate
 	turns    []turn
+	judging  atomic.Bool // under way
+	calls    int         // times the judges were called
+	dismiss  context.CancelFunc
 	grace    time.Duration // from a turn's limit until it is ended
 }
 
@@ -119,7 +122,11 @@ func (l *launcher) session(ctx context.Context, slot round.Slot, key string, emp
 		old, err := os.ReadDir(s.dir)
 		for _, e := range old {
 			if e.Name() != "lock" {
-				err = errors.Join(err, os.Remove(s.path(e.Name())))
+				rm := os.Remove
+				if e.Name() == "judged" {
+					rm = os.RemoveAll
+				}
+				err = errors.Join(err, rm(s.path(e.Name())))
 			}
 		}
 		if err != nil {
@@ -143,6 +150,11 @@ func (l *launcher) session(ctx context.Context, slot round.Slot, key string, emp
 			Model: slot.Model.ID, Provider: slot.Model.Provider, Effort: slot.Model.Effort, Repeat: slot.Repeat, Wave: slot.Wave}
 	}
 	s.gate, err = newGate(l.Launch.Models, key, l.Helpers[slot.Model.Short], l.Launch.DenyHosts, s.dir)
+	if err == nil && len(l.Launch.Judges.Models) > 0 {
+		if err = os.MkdirAll(s.path("judged"), 0o700); err == nil {
+			s.gate.judges, err = newGate(l.Launch.Models, key, l.Launch.Judges.Models, l.Launch.DenyHosts, s.path("judged"))
+		}
+	}
 	return s, err
 }
 
@@ -576,6 +588,13 @@ func (s *session) next(ctx context.Context, st boxState) error {
 		}
 		text, heard = strings.ReplaceAll(text, "{{feedback}}", notes), h
 	}
+	if st.Judging || s.judging.Load() { // time is up, or the organiser was faster
+		if s.dismiss != nil {
+			s.dismiss()
+		}
+		_, err := s.ctl(ctx, "judge?from=")
+		return err // at the next look they are gone
+	}
 	there := false
 	if st.Turn > s.Turn { // tried before, and nobody knows how that ended
 		var err error
@@ -646,6 +665,7 @@ func (s *session) judged(ctx context.Context, st boxState) (text, heard string, 
 	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return "", "", err
 	case now.Before(limit):
+		s.ask(ctx)
 		return "", "", nil
 	}
 	s.say("no feedback came within %s", round.Judging)

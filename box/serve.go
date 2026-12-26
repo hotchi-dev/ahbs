@@ -46,6 +46,7 @@ type State struct {
 	Stopped bool          // the session is over, and so are the agent's processes
 	Ended   *time.Time    `json:",omitempty"` // when that was
 	Errors  []string      `json:",omitempty"`
+	Judging bool          // the judges are in the sandbox
 	NoDraft bool          // it could not be copied
 	T3Exits int           // times T3 Code had to be started again
 	Linked  bool          // the launcher is connected
@@ -97,7 +98,7 @@ func serve(ctx context.Context) error {
 	if err := prepareHome(); err != nil {
 		return err
 	}
-	fail := make(chan error, 4)
+	fail := make(chan error, 5)
 	web := func(l net.Listener, err error, h http.Handler) {
 		if err != nil {
 			fail <- err
@@ -120,6 +121,8 @@ func serve(ctx context.Context) error {
 	web(c, err, http.HandlerFunc(b.control))
 	m, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", modelPort))
 	web(m, err, b.models())
+	j, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", judgePort))
+	web(j, err, b.advisers())
 	w, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", webPort))
 	web(w, err, http.HandlerFunc(b.connect))
 	go b.trace(ctx)
@@ -281,18 +284,35 @@ func (b *box) RoundTrip(r *http.Request) (*http.Response, error) {
 // While the lead waits, or after its turn was ended, no model answers. T3 Code
 // starts a harness again that was ended, and it would go on where it was.
 func (b *box) models() http.Handler {
-	pass := &httputil.ReverseProxy{Transport: b, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
-		Rewrite: func(p *httputil.ProxyRequest) {
-			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", "models", "models"
-		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			http.Error(w, "the model service is unavailable, try again", http.StatusServiceUnavailable)
-		}}
+	pass := b.launcher("models")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s := b.get(); s.Started != nil && s.Work == nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			io.WriteString(w, `{"error":{"type":"permission_error","message":"This turn is over. The next one comes with its own message."}}`)
+			return
+		}
+		pass.ServeHTTP(w, r)
+	})
+}
+
+// launcher passes requests on under a name that says what they are for.
+func (b *box) launcher(name string) http.Handler {
+	return &httputil.ReverseProxy{Transport: b, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", name, name
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			http.Error(w, "the model service is unavailable, try again", http.StatusServiceUnavailable)
+		}}
+}
+
+// advisers are the models of the judges, only while there are any.
+func (b *box) advisers() http.Handler {
+	pass := b.launcher("judge")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !b.get().Judging {
+			http.Error(w, "there are no judges here", http.StatusForbidden)
 			return
 		}
 		pass.ServeHTTP(w, r)
@@ -395,6 +415,11 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 		if b.asked.CompareAndSwap(false, true) { // it can take minutes
 			b.tasks.Go(func() { b.draft(); b.asked.Store(false) })
 		}
+	case "judge":
+		if err := b.judge(q.Get("from")); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 	case "finish":
 		b.finish()
 	default:
@@ -404,6 +429,63 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 	s := b.get()
 	s.Used = s.used(time.Now())
 	json.NewEncoder(w).Encode(s)
+}
+
+// judge lets the judges in, with their own copy of the draft or the entry, or
+// out again when from is empty. They are a user of their own. Nothing of the lead
+// runs meanwhile, and it never sees what they had here.
+func (b *box) judge(from string) error {
+	b.clock.Lock()
+	defer b.clock.Unlock()
+	s := b.get()
+	if s.Work != nil && !s.Stopped {
+		return errors.New("the lead is at work")
+	}
+	leave := func() error {
+		if left := killAgent(func() []int { return of(judge) }); left > 0 {
+			return fmt.Errorf("%d processes of the judges are still there", left)
+		}
+		err := os.RemoveAll(court)
+		if err == nil {
+			b.set(func(s *State) { s.Judging = false })
+		}
+		return err
+	}
+	if err := leave(); err != nil || from == "" {
+		return err
+	}
+	if from != "draft" && from != "entry" {
+		return fmt.Errorf("judges get the draft or the entry, not %q", from)
+	}
+	if left := killAgent(b.leads); left > 0 {
+		return fmt.Errorf("%d processes of the lead are still there", left)
+	}
+	f, err := os.Open(filepath.Join(varDir, from+".tar.gz"))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	for _, d := range []string{court, court + "/home"} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			return err
+		}
+		if os.Getuid() == 0 {
+			if err := os.Chown(d, judge, judge); err != nil {
+				return err
+			}
+		}
+	}
+	// Unpacked with the judges' own rights, so a link in it leads nowhere else.
+	c := exec.Command("tar", "-C", court, "-xz", "--no-same-owner")
+	c.Stdin, c.Env = f, []string{"PATH=" + systemPath, "LC_ALL=C.UTF-8"}
+	if os.Getuid() == 0 {
+		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: judge, Gid: judge}}
+	}
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("unpack the %s: %w: %s", from, err, out)
+	}
+	b.set(func(s *State) { s.Judging = true })
+	return nil
 }
 
 // used is how much of its budget the lead has worked.
@@ -470,6 +552,8 @@ func (b *box) turn(n int, limit, grace time.Duration) error {
 	case n == s.Turn && s.Work != nil:
 		reach(b.leads, syscall.SIGCONT)
 		return nil
+	case s.Judging:
+		return errors.New("the judges are still here")
 	case n != s.Turn && n != s.Turn+1 || n == s.Turn+1 && s.Work != nil:
 		return fmt.Errorf("turn %d cannot follow turn %d now", n, s.Turn)
 	}
@@ -570,7 +654,7 @@ func (b *box) finish() {
 		b.set(func(s *State) { s.Used, s.Work, s.Stopped, s.Ended = min(s.used(now), s.Budget), nil, true, &now }) // T3 Code is not started again
 	}
 	b.clock.Unlock()
-	if left := killAgent(agents); left > 0 {
+	if left := killAgent(func() []int { return append(agents(), of(judge)...) }); left > 0 {
 		b.trouble("end the session", fmt.Errorf("%d processes are still there", left))
 	}
 	if !slices.Contains(b.get().Copied, "entry") && !b.copy("entry", false, entryTime) && b.copy("entry", true, slimTime) {
@@ -714,12 +798,14 @@ func belongs(status string, user int) bool {
 }
 
 // agents lists the agent's processes, without the copies box makes.
-func agents() (pids []int) {
+func agents() []int { return of(agent) }
+
+func of(user int) (pids []int) {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
 		// The folder can belong to root although the process does not.
 		status, _ := os.ReadFile(d + "/status")
-		if !belongs(string(status), agent) {
+		if !belongs(string(status), user) {
 			continue
 		}
 		b, err := os.ReadFile(d + "/stat")
@@ -832,6 +918,29 @@ type Sample struct {
 	OOMKills                        uint64
 	GPUBytes                        uint64 `json:",omitempty"` // graphics memory, where the kernel counts it
 	DiskBytes                       uint64 `json:",omitempty"` // every five minutes
+	Waiting, Judging                bool   `json:",omitempty"` // the lead does not work, others may
+}
+
+// tally keeps what others do in the sandbox out of the lead's numbers. The
+// kernel only knows sums.
+type tally struct {
+	last, others, peak uint64
+	judged             bool
+}
+
+func (t *tally) lead(s *Sample) {
+	raw := s.CPUUsec
+	if t.last > 0 && raw >= t.last && s.Waiting {
+		t.others += raw - t.last
+	}
+	t.last = raw
+	s.CPUUsec = raw - min(t.others, raw)
+	if t.judged = t.judged || s.Judging; !t.judged {
+		t.peak = max(t.peak, s.PeakBytes)
+	} else if !s.Waiting { // the kernel's peak may be the judges', so from samples
+		t.peak = max(t.peak, s.MemoryBytes)
+	}
+	s.PeakBytes = t.peak
 }
 
 // trace records a sample a second. What cannot be written, because the disk is
@@ -845,10 +954,14 @@ func (b *box) trace(ctx context.Context) {
 		}
 	}
 	tick := time.NewTicker(time.Second)
+	var t tally
 	for n := 0; ; n++ {
 		if s, err := sample(); err != nil {
 			report(err)
 		} else {
+			st := b.get()
+			s.Waiting, s.Judging = st.Started != nil && st.Work == nil, st.Judging
+			t.lead(&s)
 			if n%300 == 0 {
 				s.DiskBytes = used(filepath.Dir(work), home)
 			}

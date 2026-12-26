@@ -28,6 +28,7 @@ RUN case "$TARGETARCH" in amd64) dir=linux-x64 file=cli_linux_x64 sum=$AGY_SHA51
 # T3 Code downloads its own runtime on first use. Do that here, as the agent,
 # so every session has the same one. The home starts empty and links to it.
 RUN userdel --remove node && useradd --uid 10001 --user-group --create-home --shell /bin/bash agent \
+ && useradd --uid 10002 --user-group --no-create-home --home-dir /judge/home --shell /bin/bash judge \
  && install -d -o agent -g agent /work && mkdir /opt/ahbs \
  && runuser -u agent -- env HOME=/home/agent t3 --version \
  && mv /home/agent/.t3/runtime /opt/ahbs/t3-runtime && rm -rf /home/agent \
@@ -69,7 +70,7 @@ FROM tools AS vmtools
 RUN apt-get update -q \
  && apt-get install -qy --no-install-recommends linux-image-$TARGETARCH initramfs-tools kmod openssh-server qemu-system-x86 qemu-utils \
  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
- && (getent group kvm || groupadd --system kvm) && usermod --append --groups kvm agent
+ && (getent group kvm || groupadd --system kvm) && usermod --append --groups kvm agent && usermod --append --groups kvm judge
 # The other agent apps whose sessions the infra task keeps alive.
 ARG PI_VERSION OPENCODE_VERSION
 RUN npm install --global --no-fund --no-audit "@earendil-works/pi-coding-agent@$PI_VERSION" "opencode-ai@$OPENCODE_VERSION" \

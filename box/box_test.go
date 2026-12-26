@@ -497,6 +497,72 @@ func TestBrowserWithoutACard(t *testing.T) {
 	}
 }
 
+// What judges do in a sandbox is not the lead's.
+func TestTally(t *testing.T) {
+	var m tally
+	for i, x := range []struct {
+		in        Sample
+		cpu, peak uint64
+	}{
+		{Sample{CPUUsec: 100, MemoryBytes: 5, PeakBytes: 7}, 100, 7},
+		{Sample{CPUUsec: 150, MemoryBytes: 8, PeakBytes: 9}, 150, 9},
+		{Sample{CPUUsec: 160, MemoryBytes: 8, PeakBytes: 9, Waiting: true}, 150, 9},
+		{Sample{CPUUsec: 900, MemoryBytes: 80, PeakBytes: 90, Waiting: true, Judging: true}, 150, 9},
+		{Sample{CPUUsec: 950, MemoryBytes: 10, PeakBytes: 90, Waiting: true}, 150, 9},
+		{Sample{CPUUsec: 970, MemoryBytes: 12, PeakBytes: 90}, 170, 12},
+		{Sample{CPUUsec: 990, MemoryBytes: 3, PeakBytes: 90}, 190, 12},
+	} {
+		s := x.in
+		if m.lead(&s); s.CPUUsec != x.cpu || s.PeakBytes != x.peak {
+			t.Errorf("sample %d: CPU %d, peak %d, want %d and %d", i, s.CPUUsec, s.PeakBytes, x.cpu, x.peak)
+		}
+	}
+}
+
+// The judges get a copy of the draft, only while the lead waits, and leave
+// nothing behind.
+func TestJudges(t *testing.T) {
+	b := place(t)
+	court = varDir + "/court"
+	put(t, work+"/main.go", "v1")
+	models := func() int {
+		w := httptest.NewRecorder()
+		ctx, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer stop()
+		b.advisers().ServeHTTP(w, httptest.NewRequest("POST", "http://x/v1/messages", nil).WithContext(ctx))
+		return w.Code
+	}
+	post(b, "start?budget=1h")
+	post(b, "go?n=1")
+	if w := post(b, "judge?from=draft"); w.Code != 409 {
+		t.Errorf("while the lead works: %d", w.Code)
+	}
+	post(b, "pause")
+	if w := post(b, "judge?from=draft"); w.Code != 409 || models() != 403 {
+		t.Errorf("without a draft: %d", w.Code)
+	}
+	b.draft()
+	for range 2 { // a launcher that starts again asks again
+		if w := post(b, "judge?from=draft"); w.Code != 200 || models() != 503 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if raw, _ := os.ReadFile(court + "/project/main.go"); string(raw) != "v1" {
+			t.Errorf("the judges see %q", raw)
+		}
+		put(t, court+"/project/main.go", "judges may change it")
+	}
+	if w := post(b, "turn?n=2"); w.Code != 409 {
+		t.Errorf("the lead goes on while they are here: %d", w.Code)
+	}
+	post(b, "judge?from=")
+	if _, err := os.Stat(court); err == nil || models() != 403 {
+		t.Error("they left something behind")
+	}
+	if w := post(b, "turn?n=2"); w.Code != 200 {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
 func TestSample(t *testing.T) {
 	place(t)
 	put(t, cgroup+"/cpu.stat", "usage_usec 1500\nuser_usec 1\n")

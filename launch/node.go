@@ -526,7 +526,7 @@ func (s sandbox) ready(ctx context.Context) error {
 // boxState mirrors what box prints.
 type boxState struct {
 	T3, Stopped, Linked, Halted, NoDraft bool
-	Held, Broken                         bool
+	Held, Broken, Judging                bool
 	Started, Work, Paused, Ended         *time.Time
 	Used                                 time.Duration
 	Copied, Errors                       []string
