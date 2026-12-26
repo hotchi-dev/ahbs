@@ -69,7 +69,7 @@ func run() error {
 	fs.StringVar(&l.only, "only", "", "only these sessions, separated by commas")
 	fs.StringVar(&l.model, "model", "", "only this model, by its short name")
 	fs.IntVar(&l.wave, "wave", 0, "the wave to run")
-	fs.IntVar(&l.pace, "pace", 1, "divide every time by this, to try out a round. New sessions only")
+	fs.IntVar(&l.pace, "pace", 0, "divide every time by this, to try out a round. For run only new sessions, for judge the default is the session's own")
 	fs.BoolVar(&l.yes, "yes", false, "really use the models")
 	fs.BoolVar(&l.full, "full", false, "check as many sandboxes at once as a wave has")
 	fs.BoolVar(&l.drafts, "draft", false, "judge the drafts, not the entries")

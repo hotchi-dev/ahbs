@@ -127,7 +127,8 @@ bin/launch judge -wave 1 -yes         # or -only ID,ID, and -draft for the draft
 
 Each entry gets a fresh sandbox on the node that built it, one after the other.
 First your checks run, then each AI judge gets a new copy. What they say is saved
-in `judged-TIME/` next to the entry. `-pace` shortens this too.
+in `judged-TIME/` next to the entry. A session's own pace
+shortens this too, unless `-pace` says otherwise.
 
 `launch scores` then writes the tables for the PDF to `results/`: `entries.csv`,
 `scores.csv`, `cells.csv` and `usage/`. `ratings.csv` has every single score and

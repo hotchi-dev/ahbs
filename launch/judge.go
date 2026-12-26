@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -383,7 +384,7 @@ func (l *launcher) judgeOne(ctx context.Context, slot round.Slot, key string) er
 	if err = errors.Join(err, json.Unmarshal(b, &was)); err != nil {
 		return err
 	}
-	p = p.at(was.Pace)
+	p = p.at(cmp.Or(l.pace, was.Pace))
 	archive, err := os.Open(filepath.Join(saved, p.from+".tar.gz"))
 	if err != nil {
 		return err
