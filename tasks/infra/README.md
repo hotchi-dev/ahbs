@@ -65,7 +65,8 @@ lost or ran twice.
 5. **Seeing and steering.** One command shows every session, its subagents, where
    it runs, what is copied where, and why anything waits. The developer can
    start, stop and move a session.
-6. **Credentials stay where they are.** Say how you recognise them, and show what
+6. **Credentials stay where they are.** They are not only in files of their own: a
+   settings file can have a token in a header or in an address. Say how you recognise them, and show what
    was held back without printing the value.
 
 An app is added through an adapter: where its files are, what a complete copy

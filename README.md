@@ -152,6 +152,14 @@ Leave `ok` out when a check could not be tried. For a draft it has 15 minutes, f
 an entry an hour. The contestant reads these lines, so they must not say what the
 check does beyond its name. Do not publish the checks.
 
+**What this cannot rule out.** An entry runs as the same user as its judges, because
+they have to use it. It could read what they have there, call their models or change
+their files. The rules forbid it, `launch` names every file of an entry that mentions
+those places, and `judged/models.jsonl` has every request. Look at the winner's code
+yourself before you trust its scores. The lead itself never gets there: it is frozen
+or gone while judges work, its folders are closed to them, and what they leave
+anywhere is removed before it goes on.
+
 ### What a sandbox is
 
 - **One session each,** with T3 Code, the three harnesses and the tools for all
@@ -215,17 +223,21 @@ sent each time. To use the clock elsewhere, write `clock config HARNESS` to:
 
 ## Status
 
-- Tested with real models: a three-minute rehearsal of each lead in T3 Code, from
-  the prompt over the draft, the judges' feedback, both MCP servers, a turn that is
-  stopped at its limit and one after that, to the saved entry, with one subagent
-  each.
-- Tested without a model: `launch check` on VMs under Linux, on containers with
-  an AMD and an NVIDIA card, and on Colima VMs on an Apple silicon Mac. In the VMs
-  it starts the lab, cuts links, moves a clock, kills a machine and rents one.
-- Tested by killing the launcher during a session: the restarted one went on.
-- Not tested yet: pods, and sessions of full length.
-- The hidden checks are not here, or they would stop being hidden. The PDF skill
-  says which tables it needs from them and from the judges.
+- **Tested with real models, start to finish:** sessions at an eighth of the time
+  (`-pace 8`) for both tasks, on containers with an AMD and an NVIDIA card, on VMs under
+  Linux and on Colima VMs on an Apple silicon Mac, with all four leads. Each went
+  through the five turns, the draft, the hidden checks, two AI judges, their feedback
+  and the saved entry, and then through the final judging in a fresh sandbox.
+- **Tested by breaking it:** the launcher was killed while leads built and while judges
+  worked, and went on each time. Tokens of a request that was open at that moment are
+  missing from the count, and the session's notes say so.
+- **Tested without a model:** `launch check` on every kind of node. In the VMs it
+  starts the lab, cuts links, moves a clock, kills a machine and rents one.
+- **The tables and the PDF** were tested with a made-up round of 72 sessions.
+- **Not tested yet:** pods, and sessions of full length.
+- The hidden checks are not here, or they would stop being hidden. Test yours against
+  a solution that you know is right and against ones that you broke on purpose. In the
+  first try-out several of ours were wrong and the contestants were right.
 
 `go test ./...` tests the tools. `skills/ahbs/scripts/study.sh test` tests the
 PDF. `tasks/route/java/test.sh` tests the Java bridge.
