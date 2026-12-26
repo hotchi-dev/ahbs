@@ -758,6 +758,13 @@ func (s *session) collect(ctx context.Context) (short bool, err error) {
 	if !s.have("draft.tar.gz") {
 		s.Notes = append(s.Notes, "there is no draft")
 	}
+	if s.Provider == "antigravity" { // the others have theirs where only root can write
+		files := newSeed()
+		want := s.l.hooks(ctx, s.Provider, files)
+		if got, err := output(s.exec(ctx, "cat", "/"+hookFolder(s.Provider)+"hooks.json")); files.err == nil && (err != nil || strings.TrimSpace(got) != strings.TrimSpace(string(want))) {
+			s.Notes = append(s.Notes, "LOOK AT IT: the clock's hook file was changed, so tools may have gone around the rules")
+		}
+	}
 	if n := gaps(s.path("resources.jsonl"), st.Started, st.Ended); n != "" {
 		s.Notes = append(s.Notes, n)
 	}

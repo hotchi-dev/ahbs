@@ -92,6 +92,8 @@ dropped items, and go on to the next tick.
 The Java files are fixed. Hidden checks drive your simulator through them and
 compare the player's position, health, food, air, inventory and changed blocks
 tick by tick.
+They go as far as an iron pickaxe made from nothing, click by click. The bot plays the
+whole iron run afterwards.
 
 ## Importing Minecraft worlds
 

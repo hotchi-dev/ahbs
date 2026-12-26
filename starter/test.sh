@@ -22,7 +22,7 @@ if [ "${2:-}" = vendor ]; then
   rust) cargo add -q itoa@1 ;;
   python) echo 'numpy>=2' >> requirements.txt
       printf 'import numpy\n\n\ndef test_numpy() -> None:\n    assert numpy.arange(3).sum() == 3\n' > tests/test_lib.py ;;
-  typescript) bun add -q fflate@0.8.2 >/dev/null
+  typescript) bun add fflate@0.8.2 >/dev/null 2>&1
       printf 'import { expect, test } from "bun:test";\nimport { gunzipSync, gzipSync } from "fflate";\n\ntest("fflate", () => {\n  expect(gunzipSync(gzipSync(new Uint8Array([1])))[0]).toBe(1);\n});\n' > test/lib.test.ts ;;
   esac
   make vendor

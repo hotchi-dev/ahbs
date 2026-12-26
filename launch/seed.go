@@ -199,6 +199,11 @@ func (l *launcher) hooks(ctx context.Context, provider string, s *seed) []byte {
 	return out
 }
 
+// hookFolder is where T3 Code has Antigravity look for hooks. The lead owns it.
+func hookFolder(provider string) string {
+	return agentHome + ".t3/userdata/providers/antigravity/" + fmt.Sprintf("%x", sha256.Sum256([]byte(provider))) + "/config/"
+}
+
 // profile sets up T3 Code with only the session's own harness. The address
 // and key it gets lead nowhere but to box.
 func profile(s *seed, m round.Model, allowed []string, hooks []byte) {
@@ -250,7 +255,7 @@ trust_level = "trusted"
 		on["environment"] = []o{{"name": "GOOGLE_GEMINI_BASE_URL", "value": local, "sensitive": false}}
 		// T3 Code gives each provider entry a folder named after its hash.
 		d := agentHome + ".t3/userdata/"
-		for _, n := range []string{"providers", "antigravity", fmt.Sprintf("%x", sha256.Sum256([]byte(m.Provider))), "config"} {
+		for n := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(hookFolder(m.Provider), d), "/"), "/") {
 			d += n + "/"
 			s.add(tar.Header{Name: d, Mode: 0o700, Typeflag: tar.TypeDir, Uid: agentID, Gid: agentID}, nil)
 		}
