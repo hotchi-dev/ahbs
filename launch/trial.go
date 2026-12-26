@@ -360,7 +360,11 @@ func (l *launcher) trial(ctx context.Context) error {
 		b, _ := os.ReadFile(filepath.Join(s.dir, "usage.json"))
 		json.Unmarshal(b, &u)
 		tools := strings.Contains(said, "mrdoob/three.js") && strings.Contains(said, "kingfisher") && strings.Contains(said, "bird.go") && strings.Contains(said, "7")
-		var st boxState // it has what the calls to these servers took
+		// How much of it is free depends on whether a model wrote on meanwhile. That
+		// each call was reported does not.
+		reports, _ := os.ReadFile(s.path("calls.jsonl"))
+		told := strings.Contains(string(reports), `"docs","Begins":false`) && strings.Contains(string(reports), `"browser","Begins":false`)
+		var st boxState
 		b, _ = os.ReadFile(s.path("state.json"))
 		json.Unmarshal(b, &st)
 		seen := left.MatchString(said) && !unknown.MatchString(said)
@@ -373,7 +377,7 @@ func (l *launcher) trial(ctx context.Context) error {
 		if len(refused) > 0 {
 			s.say("refused requests: %s", strings.Join(refused, " "))
 		}
-		if !seen || !heard || !tools || st.Calls == 0 || s.Free == "" || s.Halted != 1 || strings.TrimSpace(last) != "osprey" || u.Helpers == 0 || u.Total.USD == 0 {
+		if !seen || !heard || !tools || !told || s.Free == "" || s.Halted != 1 || strings.TrimSpace(last) != "osprey" || u.Helpers == 0 || u.Total.USD == 0 {
 			return errors.New("the trial is not complete, see above")
 		}
 		return nil
