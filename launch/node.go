@@ -50,8 +50,25 @@ func (h host) command(ctx context.Context, argv ...string) *exec.Cmd {
 	return c
 }
 
+// capped keeps the first part of what a command says. Commands in a sandbox can
+// say as much as they like, and every session shares this computer's memory.
+type capped struct {
+	bytes.Buffer
+	left int
+}
+
+func (c *capped) Write(b []byte) (int, error) {
+	if len(b) > c.left {
+		return 0, errors.New("the answer is too long")
+	}
+	c.left -= len(b)
+	return c.Buffer.Write(b)
+}
+
+const longestAnswer = 64 << 20
+
 func output(c *exec.Cmd) (string, error) {
-	var out, errs bytes.Buffer
+	out, errs := capped{left: longestAnswer}, capped{left: 1 << 20}
 	c.Stdout, c.Stderr = &out, &errs
 	err := c.Run()
 	if err != nil {
@@ -231,10 +248,18 @@ func (h host) colimaStart(ctx context.Context, profile string) error {
 }
 
 func (h host) putMacImage(ctx context.Context, tag, arch string) error {
+	if err := h.claim(ctx, "ahbs-build", func(ctx context.Context) (bool, error) { return h.profileExists(ctx, "ahbs-build") }); err != nil {
+		return err
+	}
+	defer func() {
+		ctx := context.WithoutCancel(ctx)
+		if h.command(ctx, "colima", "delete", "-f", "--data", "ahbs-build").Run() == nil {
+			h.note(ctx, dropNote, "ahbs-build")
+		}
+	}()
 	if err := h.colimaStart(ctx, "ahbs-build"); err != nil {
 		return err
 	}
-	defer h.command(context.WithoutCancel(ctx), "colima", "delete", "-f", "--data", "ahbs-build").Run()
 	docker := []string{"docker", "--context", "colima-ahbs-build"}
 	if err := h.l.build(ctx, h, docker, "sandbox", tag, arch); err != nil {
 		return err
@@ -291,6 +316,9 @@ func (s sandbox) agent(ctx context.Context, argv ...string) *exec.Cmd {
 const caps = "CHOWN,DAC_OVERRIDE,FOWNER,KILL,SETGID,SETUID"
 
 func (s sandbox) create(ctx context.Context) error {
+	if err := s.claim(ctx, s.name(), s.exists); err != nil {
+		return err
+	}
 	r := s.l.Round
 	run := []string{"run", "-d", "--name", s.name(), "--label", "ahbs=" + s.id, "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
 	var err error
@@ -384,17 +412,17 @@ func (s sandbox) ready(ctx context.Context) error {
 	}
 }
 
-// remove deletes the sandbox and its disk. Only call it once what matters is
-// saved.
-func (s sandbox) remove(ctx context.Context) error {
-	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-	defer stop()
+// destroy is for remove, which checks whose it is.
+func (s sandbox) destroy(ctx context.Context) error {
 	switch {
 	case s.Sandbox == "pod":
 		_, err := output(s.kubectl(ctx, "delete", "pod", s.name(), "--ignore-not-found"))
 		return err
 	case s.colima():
-		_, err := output(s.command(ctx, "colima", "delete", "-f", "--data", s.profile()))
+		there, err := s.profileExists(ctx, s.profile())
+		if there && err == nil {
+			_, err = output(s.command(ctx, "colima", "delete", "-f", "--data", s.profile()))
+		}
 		return err
 	}
 	_, err := output(s.command(ctx, s.docker("rm", "-f", "-v", s.name())...))
@@ -426,6 +454,21 @@ func (s sandbox) status(ctx context.Context) (boxState, error) {
 	return s.ctl(ctx, "status")
 }
 
+// largestFile is the most a session may leave on the launcher's disk at once.
+const largestFile = 4 << 30
+
+type limited struct {
+	f    *os.File
+	left int64
+}
+
+func (l *limited) Write(b []byte) (int, error) {
+	if l.left -= int64(len(b)); l.left < 0 {
+		return 0, errors.New("it is larger than 4 GiB")
+	}
+	return l.f.Write(b)
+}
+
 // fetch saves a command's output as a file. A partial file never gets the
 // final name.
 func (s sandbox) fetch(ctx context.Context, dst string, argv ...string) error {
@@ -434,8 +477,8 @@ func (s sandbox) fetch(ctx context.Context, dst string, argv ...string) error {
 		return err
 	}
 	c := s.exec(ctx, argv...)
-	var errs bytes.Buffer
-	c.Stdout, c.Stderr = f, &errs
+	errs := capped{left: 1 << 20}
+	c.Stdout, c.Stderr = &limited{f, largestFile}, &errs
 	if err := errors.Join(c.Run(), f.Close()); err != nil {
 		os.Remove(dst + ".part")
 		return fmt.Errorf("%s: %w: %s", filepath.Base(dst), err, tail(errs.String(), 300))

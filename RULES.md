@@ -49,18 +49,24 @@ what they do and at which reasoning level. It may not use another provider.
 | Fixes | 90 min |
 
 The limit is 4 hours, helpers included. The lead budgets it. The clock keeps
-running during provider limits and mistakes. At 4 hours tools stop, and what is
-in the project is the entry. Finishing early is fine.
+running during provider limits and mistakes. At 4 hours everything stands still
+while the project is copied. That copy is the entry. A few minutes for a last
+report follow, without tools. Finishing early is fine.
+
+An entry is copied without folders that a build restores, such as `target` and
+`node_modules`, and may be 4 GB when packed.
 
 The draft is copied at 2:00. Judges read that copy and every session gets
 feedback in the same form by 2:30. They say what is wrong or missing, not how to
 fix it. A lead that stops earlier hears from them all the same. A run ends when
-the lead stops after its feedback, or when none came by 2:30.
+the lead stops after its feedback. If none came by 2:30, it ends the next time
+the lead stops.
 
 ## Judging
 
 1. **Hidden checks** run the entry on inputs it has not seen.
-2. **Measurements:** time, tokens, cost at API rates, container and app memory,
+2. **Measurements:** time from the prompt to the last answer of a model, tokens,
+   cost at API rates, container and app memory,
    CPU. Finished apps are timed again one at a time, with all 8 cores, on the
    same computer.
 3. **Ratings** from 0 to 100 by several AI judges. They read the code and logs

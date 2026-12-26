@@ -48,7 +48,7 @@ every `*.local.json` and `*.local.yaml` file, `.env` and `results/`.
 |---|---|
 | `models.url` | a service with the Anthropic, OpenAI and Gemini APIs, such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) |
 | `models.key_file` | file with its key, as plain text or JSON with `apiKey` |
-| `deny_hosts` | web hosts sessions may not reach, subdomains included |
+| `deny_hosts` | web hosts sessions may not reach, subdomains included, and addresses such as `192.0.2.7` or `192.0.2.0/24` |
 | `templates` | private files from your own Git checkouts, which every session may read |
 
 A set is one task, language and run, built by every model. It never spans two
@@ -77,12 +77,16 @@ Keep `launch run` alive for the whole wave, for example with
 not start it from an agent's thread: when T3 Code updates itself, it ends
 everything that was started there. If it stops, start the same command again.
 It picks up its sessions, and their requests wait up to three minutes for it.
+That also goes for sessions that could not be saved: their sandboxes stay until
+they are.
+
+At 2:00 the launcher saves each draft for the judges and says where it is.
 
 While a wave runs:
 
 | Command | What it does |
 |---|---|
-| `launch open ID` | shows a session's T3 Code in your browser, read only |
+| `launch open ID` | shows a session's T3 Code in your browser. The contestant could change that page, so only look |
 | `launch feedback ID FILE` | hands over the judges' notes on the draft |
 | `launch finish ID` | ends a session early and saves it |
 
@@ -99,6 +103,8 @@ While a wave runs:
 - **Its own clockwork.** `box` runs as root inside, out of the agent's reach. It
   records CPU and memory every second, copies the project at 2:00 and at 4:00,
   and ends the agent's processes 5 minutes later, launcher or not.
+- **Yours, provably.** The launcher leaves a note on a node for everything it
+  makes there (`~/.cache/ahbs/owned`) and deletes nothing else.
 - **Not root for the agent.** Packages come from each language's own manager.
 
 A `vm` on Linux needs Docker and `/dev/kvm`, nothing else. Disk use is limited
@@ -106,12 +112,22 @@ to the 64 GB in VMs and pods. In a container it is only recorded.
 
 ### What is saved
 
-`results/sessions/ID/` has `entry.tar.gz` and `draft.tar.gz` (the project),
-`resources.jsonl` (the trace), `usage.json` (tokens and cost), `clock.tar.gz`,
-`logs.tar.gz` (the harness's and T3 Code's own records), `models.jsonl` and
-`web.jsonl` (what the launcher passed on) and `run.json`. All but the last three
-come from the sandbox, so treat them as untrusted. The sandbox is only removed
-once everything is saved.
+In `results/sessions/ID/`:
+
+| File | From | What it is |
+|---|---|---|
+| `run.json` | launcher | what ran where, how long the lead worked, and anything odd |
+| `metered.json` | launcher | tokens and cost, counted from the models' answers |
+| `models.jsonl`, `web.jsonl` | launcher | every request it passed on |
+| `entry.tar.gz`, `draft.tar.gz` | sandbox | the project at the end and at 2:00 |
+| `resources.jsonl` | sandbox, root | CPU and memory every second |
+| `state.json` | sandbox, root | what `box` did and when |
+| `usage.json` | sandbox | the harness's own token count, split into lead and helpers |
+| `logs.tar.gz`, `clock.tar.gz` | sandbox | the records of the harness, T3 Code and the clock |
+
+The agent can write to what the last two rows and the project come from, so
+treat them as untrusted. If its token count is more than 2 % off, `run.json`
+says so. The sandbox is only removed once everything is saved.
 
 Make the PDF with the [`ahbs`](skills/ahbs/SKILL.md) skill.
 

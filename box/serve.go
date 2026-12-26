@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,12 +42,13 @@ type State struct {
 }
 
 type box struct {
-	mu    sync.Mutex
-	st    State
-	link  http.RoundTripper
-	up    chan struct{} // closed while a launcher is connected
-	copy  sync.Mutex    // one snapshot at a time
-	start sync.Once     // T3 Code
+	mu     sync.Mutex
+	st     State
+	link   http.RoundTripper
+	up     chan struct{} // closed while a launcher is connected
+	drafts sync.Mutex    // held while the draft is copied
+	ending sync.Mutex    // held while the entry is copied
+	start  sync.Once     // T3 Code
 }
 
 func serve(ctx context.Context) error {
@@ -153,7 +155,9 @@ func (b *box) get() State {
 func (b *box) trouble(what string, err error) {
 	if err != nil {
 		b.set(func(s *State) {
-			s.Errors = append(s.Errors, time.Now().UTC().Format(time.TimeOnly)+" "+what+": "+err.Error())
+			if len(s.Errors) < 50 { // an agent can cause as many as it likes
+				s.Errors = append(s.Errors, time.Now().UTC().Format(time.TimeOnly)+" "+what+": "+err.Error())
+			}
 		})
 	}
 }
@@ -306,9 +310,11 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(b.get())
 }
 
-// times copies the project when it is due and ends the session.
+// times copies the project when it is due and ends the session. The draft is
+// copied on the side: however long that takes, it must not move the end.
 func (b *box) times(ctx context.Context) {
-	for tick := time.NewTicker(500 * time.Millisecond); ; {
+	drafting := false
+	for tick := time.NewTicker(200 * time.Millisecond); ; {
 		select {
 		case <-ctx.Done():
 			return
@@ -318,11 +324,12 @@ func (b *box) times(ctx context.Context) {
 		if s.Started == nil || s.Stopped {
 			continue
 		}
-		if now.After(*s.Draft) {
-			b.snapshot("draft")
+		if !drafting && now.After(*s.Draft) && now.Before(*s.End) && !slices.Contains(s.Copied, "draft") {
+			drafting = true
+			go b.draft()
 		}
-		if now.After(*s.End) {
-			b.snapshot("entry")
+		if now.After(*s.End) && !slices.Contains(s.Copied, "entry") {
+			b.entry()
 		}
 		if now.After(s.End.Add(grace)) {
 			b.finish()
@@ -330,39 +337,73 @@ func (b *box) times(ctx context.Context) {
 	}
 }
 
-func (b *box) finish() {
+func (b *box) draft() {
+	b.drafts.Lock()
+	defer b.drafts.Unlock()
+	b.snapshot("draft")
+}
+
+// entry copies the project while every process of the agent stands still, so
+// it is one state of the project, the one at that moment. They go on afterwards
+// for a last report, which no longer changes the entry.
+func (b *box) entry() {
+	b.ending.Lock()
+	defer b.ending.Unlock()
+	if slices.Contains(b.get().Copied, "entry") {
+		return
+	}
+	hold()
+	defer signalAgent(syscall.SIGCONT)
 	b.snapshot("entry")
+}
+
+func (b *box) finish() {
+	b.entry()
+	b.drafts.Lock() // a draft that is still being copied is finished first
+	defer b.drafts.Unlock()
 	b.set(func(s *State) { s.Stopped = true })
 	killAgent()
 }
 
 var skip = []string{"node_modules", "target", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache"}
 
-// snapshot copies the project once per name, without what a build restores.
+// snapshot copies the project, without what a build restores. It counts as
+// done only when the whole archive is there.
 func (b *box) snapshot(name string) {
-	b.copy.Lock()
-	defer b.copy.Unlock()
-	for _, n := range b.get().Copied {
-		if n == name {
+	for try := range 3 {
+		err := pack(filepath.Join(varDir, name+".tar.gz"))
+		if err == nil {
+			b.set(func(s *State) { s.Copied = append(s.Copied, name) })
 			return
 		}
+		b.trouble("copy the "+name, err)
+		time.Sleep(time.Duration(try) * time.Second)
 	}
-	args := []string{"-C", filepath.Dir(work), "--warning=no-file-changed", "--ignore-failed-read"}
+}
+
+// pack writes the project to dst. tar runs with the agent's rights, so links
+// in the project lead nowhere the agent could not go.
+func pack(dst string) error {
+	f, err := os.OpenFile(dst+".part", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	args := []string{"/usr/bin/tar", "-C", filepath.Dir(work), "--warning=no-file-changed", "--ignore-failed-read"}
 	for _, s := range skip {
 		args = append(args, "--exclude="+s)
 	}
-	dst := filepath.Join(varDir, name+".tar.gz")
-	out, err := exec.Command("tar", append(args, "-czf", dst+".part", filepath.Base(work))...).CombinedOutput()
+	c := command(context.Background(), append(args, "-cz", filepath.Base(work))...)
+	c.Env = []string{"PATH=" + systemPath}
+	var errs bytes.Buffer
+	c.Stdout, c.Stderr = f, &errs
+	err = c.Run()
 	if x := new(exec.ExitError); errors.As(err, &x) && x.ExitCode() == 1 {
 		err = nil // a file changed while it was read
 	}
-	if err == nil {
-		err = os.Rename(dst+".part", dst)
-	} else {
-		err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(errs.Bytes()[:min(errs.Len(), 300)]))
 	}
-	b.trouble("copy the "+name, err)
-	b.set(func(s *State) { s.Copied = append(s.Copied, name) })
+	return os.Rename(dst+".part", dst)
 }
 
 // t3 keeps T3 Code running. Its log can hold a pairing link, so only root
@@ -406,28 +447,63 @@ func listening(limit time.Duration) error {
 	}
 }
 
-// killAgent ends every process of the agent's user.
-func killAgent() {
-	if os.Getuid() != 0 {
-		return
-	}
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL, syscall.SIGKILL} {
-		n := 0
-		dirs, _ := filepath.Glob("/proc/[0-9]*")
-		for _, d := range dirs {
-			i, err := os.Stat(d)
-			if err != nil {
-				continue
-			}
-			if s, ok := i.Sys().(*syscall.Stat_t); ok && s.Uid == agent {
-				pid, _ := strconv.Atoi(filepath.Base(d))
-				syscall.Kill(pid, sig)
-				n++
-			}
+// agents lists the agent's processes. With moving set it leaves out those that
+// have ended or stand still.
+func agents(moving bool) (pids []int) {
+	dirs, _ := filepath.Glob("/proc/[0-9]*")
+	for _, d := range dirs {
+		i, err := os.Stat(d)
+		if err != nil {
+			continue
 		}
-		if n == 0 {
+		if s, ok := i.Sys().(*syscall.Stat_t); !ok || s.Uid != agent {
+			continue
+		}
+		b, err := os.ReadFile(d + "/stat")
+		end := bytes.LastIndexByte(b, ')')
+		if err != nil || end < 0 || end+2 >= len(b) {
+			continue
+		}
+		if state := b[end+2]; state == 'Z' || state == 'X' || moving && state == 'T' {
+			continue
+		}
+		if pid, err := strconv.Atoi(filepath.Base(d)); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return
+}
+
+func signalAgent(sig syscall.Signal) {
+	if os.Getuid() == 0 {
+		for _, p := range agents(false) {
+			syscall.Kill(p, sig)
+		}
+	}
+}
+
+// hold stops the agent's processes. One that starts while it looks is caught
+// by the next look.
+func hold() {
+	for end := time.Now().Add(5 * time.Second); os.Getuid() == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		left := agents(true)
+		if len(left) == 0 {
 			return
 		}
+		for _, p := range left {
+			syscall.Kill(p, syscall.SIGSTOP)
+		}
+	}
+}
+
+// killAgent ends every process of the agent's user.
+func killAgent() {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL, syscall.SIGKILL} {
+		if os.Getuid() != 0 || len(agents(false)) == 0 {
+			return
+		}
+		signalAgent(sig)
+		signalAgent(syscall.SIGCONT)
 		time.Sleep(3 * time.Second)
 	}
 }
@@ -440,31 +516,51 @@ type Sample struct {
 	DiskBytes                       uint64 `json:",omitempty"` // every five minutes
 }
 
+// trace records a sample a second. What cannot be written, because the disk is
+// full for example, is kept and written later.
 func (b *box) trace(ctx context.Context) {
-	f, err := os.OpenFile(filepath.Join(varDir, "resources.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		b.trouble("trace", err)
-		return
+	var waiting []byte
+	bad := 0
+	report := func(err error) {
+		if bad++; bad == 1 {
+			b.trouble("trace", err)
+		}
 	}
-	defer f.Close()
 	tick := time.NewTicker(time.Second)
 	for n := 0; ; n++ {
-		s, err := sample()
+		if s, err := sample(); err != nil {
+			report(err)
+		} else {
+			if n%300 == 0 {
+				s.DiskBytes = used(filepath.Dir(work), home)
+			}
+			raw, _ := json.Marshal(s)
+			waiting = append(append(waiting, raw...), '\n')
+		}
+		left, err := appendTo(filepath.Join(varDir, "resources.jsonl"), waiting)
 		if err != nil {
-			b.trouble("trace", err)
-			return
+			report(err)
 		}
-		if n%300 == 0 {
-			s.DiskBytes = used(filepath.Dir(work), home)
-		}
-		raw, _ := json.Marshal(s)
-		f.Write(append(raw, '\n'))
+		waiting = append(waiting[:0], left...)
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
 	}
+}
+
+// appendTo returns what it could not write.
+func appendTo(path string, b []byte) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return b, err
+	}
+	n, err := f.Write(b)
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	return b[n:], err
 }
 
 func sample() (Sample, error) {

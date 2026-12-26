@@ -7,7 +7,7 @@
 //	box serve             run as the sandbox's main process
 //	box pipe              connect the launcher to it over stdin and stdout
 //	box dial PORT         connect stdin and stdout to a local port
-//	box as CMD ARGS       run a command as the agent, in the agent's environment
+//	box as CMD ARGS       run a system command with the agent's rights
 //	box ctl PATH          ask the main process: status, t3, start, finish
 //	box versions          print the version of every tool
 package main
@@ -138,11 +138,13 @@ func ctl(path string) error {
 	return err
 }
 
+const systemPath = "/usr/local/cargo/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 // environment is everything an agent's process starts with.
 func environment() []string {
 	e := []string{
 		"HOME=" + home, "USER=agent", "LOGNAME=agent", "SHELL=/bin/bash", "LANG=C.UTF-8", "TERM=xterm-256color",
-		"PATH=" + home + "/.local/bin:" + home + "/.cargo/bin:" + home + "/go/bin:/usr/local/cargo/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"PATH=" + home + "/.local/bin:" + home + "/.cargo/bin:" + home + "/go/bin:" + systemPath,
 		"CARGO_HOME=" + home + "/.cargo", "RUSTUP_HOME=/usr/local/rustup", "GOPATH=" + home + "/go", "GOTOOLCHAIN=local",
 		"CHROME_PATH=/usr/bin/chromium", "PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium", "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium",
 		"DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "GIT_TERMINAL_PROMPT=0", "AHBS_CGROUP=" + cgroup,
@@ -173,6 +175,9 @@ func as(args []string) error {
 		k, v, _ := strings.Cut(kv, "=")
 		os.Setenv(k, v)
 	}
+	// The organiser asks for these commands, so they must not come from a
+	// folder the agent can write to.
+	os.Setenv("PATH", systemPath)
 	if os.Getuid() == 0 {
 		g := groups()
 		ids := make([]int, len(g))

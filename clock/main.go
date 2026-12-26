@@ -33,7 +33,7 @@ func main() {
 		fail(errors.New("usage: clock start|hook|config|status|app|usage|told"))
 	}
 	home, _ := os.UserHomeDir()
-	c := clock{dir: env("AHBS_STATE", "/tmp/ahbs-clock"), cgroup: env("AHBS_CGROUP", "/sys/fs/cgroup"), home: env("AHBS_HOME", home), feedback: env("AHBS_FEEDBACK", "/work/feedback.md"), now: time.Now}
+	c := clock{dir: env("AHBS_STATE", "/tmp/ahbs-clock"), cgroup: env("AHBS_CGROUP", "/sys/fs/cgroup"), home: env("AHBS_HOME", home), feedback: env("AHBS_FEEDBACK", "/opt/ahbs/feedback.md"), now: time.Now}
 	arg := ""
 	if len(os.Args) > 2 {
 		arg = os.Args[2]

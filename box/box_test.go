@@ -276,3 +276,54 @@ func TestEnvironment(t *testing.T) {
 		t.Error("a proxy without a pipe")
 	}
 }
+
+// A copy that fails is not reported as done, and is tried again.
+func TestAFailedCopyIsNotDone(t *testing.T) {
+	b := place(t)
+	put(t, work+"/a.txt", "x")
+	put(t, varDir+"/draft.tar.gz.part/in-the-way", "") // the file cannot be created
+	b.draft()
+	if s := b.get(); len(s.Copied) != 0 || len(s.Errors) != 3 {
+		t.Fatalf("%+v", s)
+	}
+	os.RemoveAll(varDir + "/draft.tar.gz.part")
+	b.draft()
+	if s := b.get(); !slices.Contains(s.Copied, "draft") || names(t, varDir+"/draft.tar.gz")["project/a.txt"] != "x" {
+		t.Errorf("%+v", s)
+	}
+}
+
+// Copying the draft may take longer than the rest of the session.
+func TestASlowDraftDoesNotMoveTheEnd(t *testing.T) {
+	b := place(t)
+	put(t, work+"/a.txt", "x")
+	b.drafts.Lock() // as if it were still being copied
+	if w := post(b, "start?draft=100ms&end=500ms"); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go b.times(ctx)
+	time.Sleep(1200 * time.Millisecond)
+	s := b.get()
+	if !slices.Equal(s.Copied, []string{"entry"}) {
+		t.Errorf("%+v", s)
+	}
+	i, err := os.Stat(varDir + "/entry.tar.gz")
+	if err != nil || i.ModTime().Sub(*s.End) > 600*time.Millisecond {
+		t.Errorf("the entry is from %v, the end was %v (%v)", i, s.End, err)
+	}
+	b.drafts.Unlock()
+}
+
+func TestTraceKeepsWhatItCannotWrite(t *testing.T) {
+	d := t.TempDir()
+	left, err := appendTo(d+"/no/file", []byte("one\n"))
+	if err == nil || string(left) != "one\n" {
+		t.Fatalf("%q %v", left, err)
+	}
+	left, err = appendTo(d+"/file", append(left, "two\n"...))
+	if b, _ := os.ReadFile(d + "/file"); err != nil || len(left) != 0 || string(b) != "one\ntwo\n" {
+		t.Errorf("%q %q %v", b, left, err)
+	}
+}

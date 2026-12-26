@@ -19,21 +19,67 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hotchi-dev/ahbs/internal/round"
+	"github.com/hotchi-dev/ahbs/usage"
 )
 
 // gate answers everything one sandbox asks of the outside. It adds the key to
 // model requests, so the sandbox never has one, and only passes the models the
 // session may use. Web traffic may only go to public addresses.
 type gate struct {
-	allowed []string // models
-	deny    []string // web hosts
+	allowed []string       // models
+	deny    []string       // web hosts
+	denyNet []netip.Prefix // web addresses
 	models  http.Handler
 	dial    func(ctx context.Context, address string) (net.Conn, error)
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	log     func(kind string, line any)
+	room    *room
+	last    atomic.Pointer[time.Time] // when a model last finished an answer
+}
+
+// room limits what one session's requests may hold in the launcher's memory,
+// which all sessions share. Requests that do not fit wait.
+type room struct {
+	mu   sync.Mutex
+	free int64
+	wake chan struct{}
+}
+
+const (
+	largest     = 64 << 20  // one request
+	perSession  = 128 << 20 // all requests of a session together
+	mostRefused = 1000      // refusals and visits worth a line in the log
+	mostVisits  = 50000
+)
+
+func (r *room) take(ctx context.Context, n int64) error {
+	for {
+		r.mu.Lock()
+		if r.free >= n {
+			r.free -= n
+			r.mu.Unlock()
+			return nil
+		}
+		wake := r.wake
+		r.mu.Unlock()
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (r *room) give(n int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.free += n
+	close(r.wake)
+	r.wake = make(chan struct{})
 }
 
 // readKey takes a file with just the key, or JSON with an apiKey field.
@@ -62,17 +108,33 @@ func newGate(e round.Endpoint, key string, allowed, deny []string, dir string) (
 		return nil, fmt.Errorf("models.url %q is not an address", e.URL)
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil
-	g := &gate{allowed: allowed, deny: deny, dial: func(ctx context.Context, a string) (net.Conn, error) {
+	tr.Proxy, tr.DisableCompression = nil, true // so the meter can read the answers
+	g := &gate{allowed: allowed, room: &room{free: perSession, wake: make(chan struct{})}, dial: func(ctx context.Context, a string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, "tcp", a)
 	}, resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	}}
+	for _, d := range deny {
+		if a, err := netip.ParseAddr(d); err == nil {
+			g.denyNet = append(g.denyNet, netip.PrefixFrom(a, a.BitLen()))
+		} else if p, err := netip.ParsePrefix(d); err == nil {
+			g.denyNet = append(g.denyNet, p)
+		} else {
+			g.deny = append(g.deny, strings.ToLower(d))
+		}
+	}
+	before, err := calls(filepath.Join(dir, "models.jsonl")) // of an earlier launcher
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range before {
+		g.answered(c)
+	}
 	g.models = &httputil.ReverseProxy{Transport: tr, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(u)
 			p.Out.Host = u.Host
-			for _, h := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Cookie", "Proxy-Authorization"} {
+			for _, h := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Cookie", "Proxy-Authorization", "Accept-Encoding"} {
 				p.Out.Header.Del(h)
 			}
 			q := p.Out.URL.Query()
@@ -86,10 +148,18 @@ func newGate(e round.Endpoint, key string, allowed, deny []string, dir string) (
 			http.Error(w, "the model service is unavailable, try again", http.StatusServiceUnavailable)
 		}}
 	var mu sync.Mutex
+	lines := map[string]int{}
 	g.log = func(kind string, line any) {
 		b, _ := json.Marshal(line)
 		mu.Lock()
 		defer mu.Unlock()
+		// A session could fill this computer's disk with requests that cost
+		// it nothing. Real model calls always count.
+		if c, ok := line.(call); !ok || c.Status >= 400 {
+			if lines[kind]++; lines[kind] > map[string]int{"models": mostRefused, "web": mostVisits}[kind] {
+				return
+			}
+		}
 		f, err := os.OpenFile(filepath.Join(dir, kind+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err == nil {
 			f.Write(append(b, '\n'))
@@ -121,18 +191,31 @@ type call struct {
 	Status  int
 	Seconds float64
 	Bytes   int64
+	Tokens  *usage.Tokens `json:",omitempty"`
+}
+
+// answered notes when the model was last at work for the session.
+func (g *gate) answered(c call) {
+	if c.Tokens != nil {
+		end := c.At.Add(time.Duration(c.Seconds * float64(time.Second)))
+		if l := g.last.Load(); l == nil || end.After(*l) {
+			g.last.Store(&end)
+		}
+	}
 }
 
 type counter struct {
 	http.ResponseWriter
 	status int
 	n      int64
+	meter  meter
 }
 
 func (c *counter) WriteHeader(s int) { c.status = s; c.ResponseWriter.WriteHeader(s) }
 func (c *counter) Write(b []byte) (int, error) {
 	n, err := c.ResponseWriter.Write(b)
 	c.n += int64(n)
+	c.meter.Write(b[:n])
 	return n, err
 }
 func (c *counter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
@@ -142,6 +225,10 @@ func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 	l := call{At: time.Now().UTC(), Path: r.URL.Path}
 	defer func() {
 		l.Status, l.Bytes, l.Seconds = c.status, c.n, time.Since(l.At).Seconds()
+		if c.meter.end(); c.meter.tokens != (usage.Tokens{}) {
+			l.Tokens = &c.meter.tokens
+			g.answered(l)
+		}
 		g.log("models", l)
 	}()
 	if r.Method == http.MethodGet && (r.URL.Path == "/v1/models" || r.URL.Path == "/v1beta/models") {
@@ -157,8 +244,21 @@ func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 	if m != nil {
 		l.Model = m[1]
 	} else {
-		body, err := io.ReadAll(http.MaxBytesReader(c, r.Body, 128<<20))
-		if err != nil {
+		size := r.ContentLength
+		if size < 0 {
+			size = largest
+		}
+		if size > largest {
+			http.Error(c, "the request is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if g.room.take(r.Context(), size) != nil {
+			return
+		}
+		give := sync.OnceFunc(func() { g.room.give(size) })
+		defer give()
+		body, err := io.ReadAll(io.LimitReader(r.Body, size+1))
+		if err != nil || int64(len(body)) > size {
 			http.Error(c, "could not read the request", http.StatusBadRequest)
 			return
 		}
@@ -166,7 +266,8 @@ func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 			http.Error(c, err.Error(), http.StatusBadRequest)
 			return
 		}
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		// Sending closes the body. An answer can take minutes, and needs no room.
+		r.Body, r.ContentLength = sent{bytes.NewReader(body), give}, int64(len(body))
 	}
 	if !slices.Contains(g.allowed, l.Model) {
 		http.Error(c, "this session may only use "+strings.Join(g.allowed, ", "), http.StatusForbidden)
@@ -175,8 +276,16 @@ func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 	g.models.ServeHTTP(c, r)
 }
 
-// modelIn reads the top-level model field. A request that names two is refused:
-// the service might not pick the one that was checked.
+type sent struct {
+	io.Reader
+	done func()
+}
+
+func (s sent) Close() error { s.done(); return nil }
+
+// modelIn reads the top-level model field. A request that names two, in
+// whatever case, is refused: the service might not pick the one that was
+// checked.
 func modelIn(body []byte) (name string, err error) {
 	d := json.NewDecoder(bytes.NewReader(body))
 	if t, err := d.Token(); err != nil || t != json.Delim('{') {
@@ -188,8 +297,10 @@ func modelIn(body []byte) (name string, err error) {
 		if err != nil {
 			return "", errors.New("the request is not valid JSON")
 		}
-		if k == "model" {
-			n++
+		if field, ok := k.(string); ok && strings.EqualFold(field, "model") {
+			if n++; field != "model" {
+				return "", errors.New("the request must name one model")
+			}
 			if err := d.Decode(&name); err != nil {
 				return "", errors.New("model is not a name")
 			}
@@ -227,8 +338,11 @@ func (g *gate) reach(ctx context.Context, hostport string) ([]string, error) {
 		return nil, errors.New("only port 443 is available")
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return nil, errors.New("use a host name")
+	}
 	for _, d := range g.deny {
-		if d = strings.ToLower(d); host == d || strings.HasSuffix(host, "."+d) {
+		if host == d || strings.HasSuffix(host, "."+d) {
 			return nil, errors.New("this host is not available in this event")
 		}
 	}
@@ -240,6 +354,9 @@ func (g *gate) reach(ctx context.Context, hostport string) ([]string, error) {
 	for _, a := range addrs {
 		if !public(a) {
 			return nil, errors.New("only public addresses are available")
+		}
+		if slices.ContainsFunc(g.denyNet, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) }) {
+			return nil, errors.New("this host is not available in this event")
 		}
 		out = append(out, net.JoinHostPort(a.Unmap().String(), port))
 	}

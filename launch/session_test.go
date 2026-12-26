@@ -20,7 +20,13 @@ import (
 // the thread and to files, and answers whether the lead was told.
 const engine = `#!/bin/sh
 case "$*" in
-*"thread send"*) cat >> "$FAKE/sent"; echo >> "$FAKE/sent" ;;
+*"ps -a"*) cat "$FAKE/ps" 2>/dev/null; exit 0 ;;
+*"ctl status"*) cat "$FAKE/status" ;;
+*"thread list"*) cat "$FAKE/threads" ;;
+*"image inspect"*) exit 0 ;;
+"run -d"*) echo "no room" >&2; exit 1 ;;
+"rm -f"*) echo "$*" >> "$FAKE/removed"; : > "$FAKE/ps" ;;
+*"thread send"*) [ -e "$FAKE/deaf" ] && exit 1; cat >> "$FAKE/sent"; echo >> "$FAKE/sent" ;;
 *"clock told"*) cat "$FAKE/told" ;;
 *feedback.md*) cat > "$FAKE/feedback" ;;
 *) echo "$*" >> "$FAKE/other" ;;
@@ -44,8 +50,11 @@ func stage(t *testing.T) *scene {
 	}
 	t.Setenv("FAKE", fake)
 	t.Setenv("PATH", fake+":"+os.Getenv("PATH"))
+	t.Setenv("HOME", fake) // the notes on what is whose
 	n := round.Node{Name: "n", Sandbox: "container"}
-	s := &session{sandbox: sandbox{host{n, &launcher{}}, "s", "tag"}, dir: t.TempDir()}
+	s := &session{sandbox: sandbox{host{n, &launcher{results: t.TempDir(), root: ".."}}, "s", "tag"}, dir: t.TempDir()}
+	s.temp = true
+	s.Slot.Model = round.Model{ID: "m", Provider: "codex", Short: "x"}
 	s.Thread = "thread-1"
 	at := func(d time.Duration) *time.Time { v := time.Now().Add(d); return &v }
 	return &scene{s, t, fake, boxState{Started: at(-time.Hour), Draft: at(time.Hour), End: at(3 * time.Hour)}}
@@ -135,6 +144,138 @@ func TestFeedbackReachesABusyLead(t *testing.T) {
 	os.WriteFile(filepath.Join(s.fake, "told"), []byte("yes"), 0o600) // the clock passed it on
 	if d := s.step(settled, 2); d != "finished" || s.read("sent") != "" {
 		t.Errorf("done %q, sent %q", d, s.read("sent"))
+	}
+}
+
+func TestFeedbackIsSentAgainWhenItFails(t *testing.T) {
+	s := stage(t)
+	s.draftDone(feedbackFor + time.Minute)
+	s.judges("Notes.")
+	deaf := filepath.Join(s.fake, "deaf")
+	os.WriteFile(deaf, nil, 0o600)
+	s.quiet = 5
+	if done, err := s.session.step(context.Background(), s.st, settled); err == nil || done != "" || s.Feedback == "sent" {
+		t.Fatalf("done %q, feedback %q, %v", done, s.Feedback, err)
+	}
+	os.Remove(deaf)
+	if d := s.step(settled, 6); d != "" || s.Feedback != "sent" || !strings.Contains(s.read("sent"), "Notes.") {
+		t.Errorf("done %q, feedback %q, sent %q", d, s.Feedback, s.read("sent"))
+	}
+}
+
+func (s *scene) put(name, text string) {
+	if err := os.WriteFile(filepath.Join(s.fake, name), []byte(text), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s *scene) claimed() {
+	if err := s.claim(context.Background(), s.name(), func(context.Context) (bool, error) { return false, nil }); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// The launcher died after the prompt was sent and before it wrote that down.
+func TestAStartedSessionIsNeverThrownAway(t *testing.T) {
+	s := stage(t)
+	s.Thread, s.Status = "", "starting"
+	s.claimed()
+	s.put("ps", "ahbs-s\n")
+	if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "unknown whether") || s.read("removed") != "" {
+		t.Fatalf("a sandbox that does not answer: %v, removed %q", err, s.read("removed"))
+	}
+	s.put("status", `{"Started":"2026-12-26T01:00:00Z","Linked":true}`)
+	if err := s.bring(context.Background(), "x"); err == nil || s.read("removed") != "" {
+		t.Fatalf("T3 Code does not answer: %v, removed %q", err, s.read("removed"))
+	}
+	s.put("threads", `[{"threadId":"t-1"}]`)
+	if err := s.bring(context.Background(), "x"); err != nil || s.Status != "running" || s.Thread != "t-1" || s.Started == nil || s.read("removed") != "" {
+		t.Fatalf("%v, status %s, thread %s, removed %q", err, s.Status, s.Thread, s.read("removed"))
+	}
+}
+
+func TestAnAttemptWithoutAPromptIsReplaced(t *testing.T) {
+	s := stage(t)
+	s.Thread, s.Status = "", "starting"
+	s.claimed()
+	s.put("ps", "ahbs-s\n")
+	s.put("status", `{"Linked":true}`)
+	if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "no room") || !strings.Contains(s.read("removed"), "ahbs-s") {
+		t.Errorf("%v, removed %q", err, s.read("removed"))
+	}
+}
+
+// Something of the same name that another launcher, or a person, made.
+func TestOthersThingsStay(t *testing.T) {
+	s := stage(t)
+	s.put("ps", "ahbs-s-2\nahbs-s\n")
+	ctx := context.Background()
+	if err := s.remove(ctx); err == nil || !strings.Contains(err.Error(), "did not make") {
+		t.Errorf("remove: %v", err)
+	}
+	if err := s.create(ctx); err == nil || !strings.Contains(err.Error(), "did not make") {
+		t.Errorf("create: %v", err)
+	}
+	s.put("ps", "ahbs-s-2\n")
+	if err := s.remove(ctx); err != nil {
+		t.Errorf("nothing to remove: %v", err)
+	}
+	s.claimed()
+	s.put("ps", "ahbs-s\n")
+	s.l.results = t.TempDir() // another copy of the repository
+	if err := s.remove(ctx); err == nil || !strings.Contains(err.Error(), "another launcher") {
+		t.Errorf("another launcher's: %v", err)
+	}
+	if s.read("removed") != "" {
+		t.Errorf("removed %q", s.read("removed"))
+	}
+}
+
+// A folder is one launcher's at a time, and a test empties its own only then.
+func TestOneLauncherPerSession(t *testing.T) {
+	s := stage(t)
+	l, ctx := s.l, context.Background()
+	key := filepath.Join(s.fake, "docker") // any readable file
+	l.Launch.Models = round.Endpoint{URL: "http://x", KeyFile: key}
+	locks.Store("tag of n", tagged{"amd64", "tag"})
+	defer locks.Delete("tag of n")
+	slot := round.Slot{ID: "one", On: s.sandbox.Node}
+	first, err := l.session(ctx, slot, "k", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Thread = "kept"
+	if err := first.save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.session(ctx, slot, "k", true); err == nil {
+		t.Fatal("two launchers have the same session")
+	}
+	first.lock.Close()
+	again, err := l.session(ctx, slot, "k", false)
+	if err != nil || again.Thread != "kept" {
+		t.Fatalf("%v, thread %q", err, again.Thread)
+	}
+	again.lock.Close()
+	if err := os.WriteFile(again.path("run.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.session(ctx, slot, "k", false); err == nil {
+		t.Fatal("a damaged record was taken for a new session")
+	}
+	empty, err := l.session(ctx, slot, "k", true)
+	if err != nil || empty.Thread != "" || empty.have("run.json") {
+		t.Errorf("%v, thread %q", err, empty.Thread)
+	}
+}
+
+func TestAnswersAreCapped(t *testing.T) {
+	c := capped{left: 10}
+	if n, err := c.Write([]byte("0123456789")); n != 10 || err != nil {
+		t.Error(n, err)
+	}
+	if _, err := c.Write([]byte("x")); err == nil {
+		t.Error("wrote past the limit")
 	}
 }
 

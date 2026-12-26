@@ -75,7 +75,7 @@ func h2() *http.Protocols {
 }
 
 // A dead link has to be noticed: neither end sees a cable being pulled.
-var settings = &http.HTTP2Config{SendPingTimeout: 20 * time.Second, PingTimeout: 20 * time.Second, MaxConcurrentStreams: 1000,
+var settings = &http.HTTP2Config{SendPingTimeout: 20 * time.Second, PingTimeout: 20 * time.Second, MaxConcurrentStreams: 250,
 	MaxReceiveBufferPerConnection: 16 << 20, MaxReceiveBufferPerStream: 4 << 20}
 
 type listener struct {

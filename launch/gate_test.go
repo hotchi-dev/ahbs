@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hotchi-dev/ahbs/internal/round"
+	"github.com/hotchi-dev/ahbs/usage"
 )
 
 const testKey = "test-key-0123456789"
@@ -26,11 +28,11 @@ func upstream(t *testing.T) (*gate, *[]*http.Request, string) {
 		b, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(strings.NewReader(string(b)))
 		got = append(got, r)
-		io.WriteString(w, `{"ok":true}`)
+		io.WriteString(w, `{"ok":true,"usage":{"input_tokens":7,"output_tokens":3}}`)
 	}))
 	t.Cleanup(s.Close)
 	dir := t.TempDir()
-	g, err := newGate(round.Endpoint{URL: s.URL + "/v1/"}, testKey, []string{"model-a", "model-b"}, []string{"estate.test"}, dir)
+	g, err := newGate(round.Endpoint{URL: s.URL + "/v1/"}, testKey, []string{"model-a", "model-b"}, []string{"Estate.test", "198.51.101.0/28"}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +63,7 @@ func TestOnlyTheSessionsModels(t *testing.T) {
 		{"POST", "/v1/messages", `{"model":"model-a-large"}`, 403},
 		{"POST", "/v1beta/models/other:generateContent", `{"model":"model-a"}`, 403},
 		{"POST", "/v1/messages", `{"model":"other","model":"model-a"}`, 400}, // which one would be served?
-		{"POST", "/v1/messages", `{"model":"other","Model":"model-a"}`, 403},
+		{"POST", "/v1/messages", `{"model":"model-a","Model":"other"}`, 400},
 		{"POST", "/v1/messages", `{}`, 400},
 		{"POST", "/v1/messages", `not json`, 400},
 		{"GET", "/v0/management/config", ``, 404},
@@ -109,7 +111,7 @@ func TestReach(t *testing.T) {
 	names := map[string][]string{
 		"public.test": {"93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"}, "home.test": {"192.168.1.2"}, "mesh.test": {"100.64.0.1"},
 		"mixed.test": {"93.184.215.14", "10.0.0.1"}, "loop.test": {"::1"}, "mapped.test": {"::ffff:10.0.0.1"}, "meta.test": {"169.254.169.254"},
-		"ula.test": {"fd00::1"}, "nat64.test": {"64:ff9b::a00:1"}, "estate.test": {"93.184.215.14"}, "a.estate.test": {"93.184.215.14"}, "notestate.test": {"93.184.215.14"},
+		"ula.test": {"fd00::1"}, "nat64.test": {"64:ff9b::a00:1"}, "estate.test": {"93.184.215.14"}, "a.estate.test": {"93.184.215.14"}, "notestate.test": {"93.184.215.14"}, "blocked.test": {"198.51.101.7"},
 	}
 	g.resolve = func(_ context.Context, h string) (out []netip.Addr, err error) {
 		if a, err := netip.ParseAddr(h); err == nil {
@@ -126,7 +128,7 @@ func TestReach(t *testing.T) {
 	for host, want := range map[string]string{
 		"public.test:443": "", "PUBLIC.test.:443": "", "notestate.test:443": "", "public.test:22": "only port 443", "public.test": "only port 443",
 		"home.test:443": "only public", "mesh.test:443": "only public", "mixed.test:443": "only public", "loop.test:443": "only public", "mapped.test:443": "only public",
-		"meta.test:443": "only public", "ula.test:443": "only public", "nat64.test:443": "only public", "127.0.0.1:443": "only public", "[::]:443": "only public",
+		"meta.test:443": "only public", "ula.test:443": "only public", "nat64.test:443": "only public", "127.0.0.1:443": "host name", "93.184.215.14:443": "host name", "[::1]:443": "host name", "blocked.test:443": "not available",
 		"estate.test:443": "not available", "A.Estate.test:443": "not available", "nowhere.test:443": "no such host",
 	} {
 		addrs, err := g.reach(context.Background(), host)
@@ -152,7 +154,102 @@ func TestCallsLogIsReadable(t *testing.T) {
 	ask(g, "POST", "/v1/responses", `{"model":"model-a"}`)
 	b, _ := os.ReadFile(filepath.Join(dir, "models.jsonl"))
 	var c call
-	if err := json.Unmarshal(b, &c); err != nil || c.Model != "model-a" || c.Status != 200 || c.Bytes != 11 || c.At.IsZero() {
+	if err := json.Unmarshal(b, &c); err != nil || c.Model != "model-a" || c.Status != 200 || c.Bytes == 0 || c.At.IsZero() {
 		t.Errorf("%+v %v", c, err)
+	}
+}
+
+// The three services count in their own way. These are the shapes they stream.
+func TestMeter(t *testing.T) {
+	for name, c := range map[string]struct {
+		reply string
+		want  usage.Tokens
+	}{
+		"anthropic": {`event: message_start
+data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":3,"cache_creation_input_tokens":500,"cache_read_input_tokens":9000,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":400},"output_tokens":1}}}
+
+data: {"type":"content_block_delta","delta":{"text":"the \\"usage\\" of words"}}
+
+data: {"type":"message_delta","delta":{},"usage":{"input_tokens":3,"cache_creation_input_tokens":500,"cache_read_input_tokens":9000,"output_tokens":42}}
+`, usage.Tokens{Fresh: 3, CacheRead: 9000, CacheWrite: 100, CacheWriteLong: 400, Output: 42}},
+		"openai": {`data: {"type":"response.created","response":{"usage":null}}
+
+data: {"type":"response.completed","response":{"usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":700},"output_tokens":50,"output_tokens_details":{"reasoning_tokens":20}}}}
+`, usage.Tokens{Fresh: 300, CacheRead: 700, Output: 50, Reasoning: 20}},
+		"google": {`data: {"candidates":[{}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":60}}
+
+data: {"candidates":[{}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":60,"candidatesTokenCount":9,"thoughtsTokenCount":5}}`, usage.Tokens{Fresh: 40, CacheRead: 60, Output: 14, Reasoning: 5}},
+		"not streamed": {`{"id":"x","usage":{"input_tokens":5,"output_tokens":6}}`, usage.Tokens{Fresh: 5, Output: 6}},
+		"none":         {"data: [DONE]\n\n", usage.Tokens{}},
+	} {
+		for _, step := range []int{1, 7, 1 << 20} { // replies arrive in pieces of any size
+			var m meter
+			for b := []byte(c.reply); len(b) > 0; b = b[min(step, len(b)):] {
+				m.Write(b[:min(step, len(b))])
+			}
+			m.end()
+			if m.tokens != c.want {
+				t.Errorf("%s in steps of %d: %+v, want %+v", name, step, m.tokens, c.want)
+			}
+		}
+	}
+}
+
+func TestMeteredCallsSurviveARestart(t *testing.T) {
+	g, _, dir := upstream(t)
+	ask(g, "POST", "/v1/responses", `{"model":"model-a"}`)
+	ask(g, "POST", "/v1/responses", `{"model":"other"}`)
+	again, err := newGate(round.Endpoint{URL: "http://x"}, testKey, nil, nil, dir)
+	if err != nil || again.last.Load() == nil || !again.last.Load().Equal(*g.last.Load()) {
+		t.Errorf("last answer %v, want %v (%v)", again.last.Load(), g.last.Load(), err)
+	}
+	cs, _ := calls(filepath.Join(dir, "models.jsonl"))
+	if r := metered(cs); len(cs) != 2 || len(r.Rows) != 1 || r.Total().Input() != 7 || r.Total().Output != 3 {
+		t.Errorf("%d calls, %+v", len(cs), r)
+	}
+}
+
+// Large requests of one session wait for each other.
+func TestRoom(t *testing.T) {
+	r := &room{free: 10, wake: make(chan struct{})}
+	if err := r.take(context.Background(), 8); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan error, 1)
+	go func() { got <- r.take(context.Background(), 5) }()
+	select {
+	case <-got:
+		t.Fatal("more was taken than there is")
+	case <-time.After(30 * time.Millisecond):
+	}
+	r.give(8)
+	if err := <-got; err != nil || r.free != 5 {
+		t.Error(err, r.free)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	if r.take(ctx, 6) == nil || r.free != 5 {
+		t.Error("a request that was given up took room")
+	}
+}
+
+func TestLargeAndManyRequests(t *testing.T) {
+	g, got, dir := upstream(t)
+	r := httptest.NewRequest("POST", "http://models/v1/messages", strings.NewReader("{}"))
+	r.ContentLength = largest + 1
+	w := httptest.NewRecorder()
+	if g.ServeHTTP(w, r); w.Code != 413 || len(*got) != 0 {
+		t.Errorf("a request over the limit: %d", w.Code)
+	}
+	for range mostRefused + 50 {
+		ask(g, "POST", "/v1/messages", `{"model":"other"}`)
+	}
+	ask(g, "POST", "/v1/messages", `{"model":"model-a"}`)
+	cs, _ := calls(filepath.Join(dir, "models.jsonl"))
+	if len(cs) != mostRefused+1 || cs[len(cs)-1].Status != 200 {
+		t.Errorf("%d lines, want %d with the real call last", len(cs), mostRefused+1)
+	}
+	if g.room.free != perSession {
+		t.Errorf("%d bytes of room were not given back", perSession-g.room.free)
 	}
 }

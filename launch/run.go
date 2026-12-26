@@ -79,52 +79,96 @@ func (l *launcher) run(ctx context.Context) error {
 		return fmt.Errorf("%d sessions of up to %d hours. Nothing was started: add -yes", len(slots), l.Hours)
 	}
 	return each(slots, slotName, func(slot round.Slot) error {
-		s, err := l.session(ctx, slot, key)
+		s, err := l.session(ctx, slot, key, false)
 		if err != nil {
 			return err
 		}
-		switch s.Status {
-		case "done":
+		defer s.lock.Close()
+		if s.Status == "done" {
 			s.say("is done already")
 			return nil
-		case "failed":
-			return fmt.Errorf("failed before (%s): look at %s, then remove that folder to run it again", s.Why, s.dir)
 		}
 		live, unlink := context.WithCancel(ctx)
 		defer unlink()
-		if s.Status == "" || s.Status == "starting" {
-			if err := s.fresh(live, prompt, draftAt, time.Duration(l.Hours)*time.Hour); err != nil {
-				return err
-			}
-			s.say("started")
-		} else {
+		switch s.Status {
+		case "running":
 			s.say("picked up again")
 			go s.connect(live)
+		case "", "starting":
+			for try := 1; ; try++ {
+				if err = s.bring(live, prompt); err == nil || ctx.Err() != nil || try == 3 {
+					break
+				}
+				s.say("did not start, trying again: %v", err)
+				time.Sleep(10 * time.Second)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		if s.Status == "saving" {
-			return s.close(ctx, s.Why)
-		}
-		why, err := s.watch(ctx)
-		if ctx.Err() != nil {
-			return errors.New("left running. Start launch again within three minutes, or its requests fail")
-		}
-		if err != nil {
-			return err
+		why := s.Why
+		if s.Status != "saving" {
+			why, err = s.watch(ctx)
+			if ctx.Err() != nil {
+				return errors.New("left running. Start launch again within three minutes, or its requests fail")
+			}
+			if err != nil {
+				return err
+			}
 		}
 		return s.close(ctx, why)
 	})
 }
 
-// fresh starts a session from nothing. What is left of an attempt that never
-// got as far as the prompt is removed first.
-func (s *session) fresh(ctx context.Context, text string, draft, end time.Duration) error {
+// bring gets a session going, whatever an earlier attempt left. A sandbox is
+// only thrown away when it is certain that its lead never got the prompt.
+func (s *session) bring(ctx context.Context, text string) error {
+	hours := time.Duration(s.l.Hours) * time.Hour
+	if s.Status == "" {
+		if err := s.fresh(ctx, text, draftAt, hours); err != nil {
+			return err
+		}
+		s.say("started")
+		return nil
+	}
+	there, err := s.exists(ctx)
+	if err != nil {
+		return err
+	}
+	if there {
+		st, err := s.status(ctx)
+		if err != nil {
+			return fmt.Errorf("%s exists but does not answer, so it is unknown whether the session started: %w", s.name(), err)
+		}
+		if st.Started != nil {
+			go s.connect(ctx)
+			out, err := output(s.t3(ctx, "thread", "list", "--project", "/work/project", "--json"))
+			if err != nil {
+				return err
+			}
+			if id := find(out, "threadId"); id != "" {
+				s.Started = st.Started
+				s.say("had started already, picked up")
+				return s.running(id)
+			}
+			s.say("the prompt was never sent, starting over")
+		}
+	}
+	if err := s.fresh(ctx, text, draftAt, hours); err != nil {
+		return err
+	}
+	s.say("started")
+	return nil
+}
+
+// fresh starts a session from nothing. bring has made sure that what is left
+// of an earlier attempt can go.
+func (s *session) fresh(ctx context.Context, text string, draft, end time.Duration) (err error) {
 	if !s.hasImage(ctx, s.tag) {
 		return fmt.Errorf("%s has no current image: run launch image", s.sandbox.Node.Name)
 	}
-	if s.Status == "starting" {
-		if err := s.remove(ctx); err != nil {
-			return err
-		}
+	if err := s.remove(ctx); err != nil {
+		return err
 	}
 	s.Status = "starting"
 	if err := s.save(); err != nil {
@@ -146,7 +190,13 @@ func (s *session) fresh(ctx context.Context, text string, draft, end time.Durati
 	if err := s.setup(ctx, b); err != nil {
 		return err
 	}
-	go s.connect(ctx)
+	link, unlink := context.WithCancel(ctx)
+	defer func() {
+		if err != nil {
+			unlink() // the next attempt connects again
+		}
+	}()
+	go s.connect(link)
 	for range 60 {
 		if st, err := s.status(ctx); err == nil && st.Linked {
 			return s.begin(ctx, text, draft, end)
@@ -158,7 +208,7 @@ func (s *session) fresh(ctx context.Context, text string, draft, end time.Durati
 
 func (l *launcher) status(context.Context) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "SESSION\tNODE\tWAVE\tSTATE\tUSED\tT3 CODE\tFEEDBACK\tLAST SEEN")
+	fmt.Fprintln(w, "SESSION\tNODE\tWAVE\tSTATE\tWORKED\tT3 CODE\tFEEDBACK\tLAST SEEN")
 	count := map[string]int{}
 	for _, s := range l.Slots {
 		var r record
@@ -168,21 +218,12 @@ func (l *launcher) status(context.Context) error {
 			continue
 		}
 		count[r.Status]++
-		used, seen := "", time.Since(r.Seen).Round(time.Second).String()+" ago"
-		if r.Started != nil {
-			end := time.Now()
-			if r.Idle != nil {
-				end = *r.Idle
-			} else if r.Ended != nil {
-				end = *r.Ended
-			}
-			used = end.Sub(*r.Started).Round(time.Minute).String()
-		}
-		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", s.ID, r.Node, r.Wave, r.Status, used, r.T3, r.Feedback, seen)
+		seen := time.Since(r.Seen).Round(time.Second).String() + " ago"
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", s.ID, r.Node, r.Wave, r.Status, r.Worked, r.T3, r.Feedback, seen)
 	}
 	w.Flush()
 	fmt.Println()
-	for _, k := range []string{"not started", "starting", "running", "saving", "done", "failed"} {
+	for _, k := range []string{"not started", "starting", "running", "saving", "done"} {
 		if count[k] > 0 {
 			fmt.Printf("%d %s  ", count[k], k)
 		}
@@ -253,7 +294,12 @@ func (l *launcher) open(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	base := "http://" + ln.Addr().String()
+	// Browsers share cookies between all ports of one host. A name of its own
+	// keeps this page, which the contestant could have replaced, away from the
+	// cookies of everything else that runs here.
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	at := s.name() + ".localhost:" + port
+	base := "http://" + at
 	const inside = "127.0.0.1:3793"
 	tr := &http.Transport{MaxConnsPerHost: 32, DialContext: func(context.Context, string, string) (net.Conn, error) {
 		c := s.exec(ctx, boxBin, "dial", "3793")
@@ -271,7 +317,7 @@ func (l *launcher) open(ctx context.Context, id string) error {
 		}
 	}}
 	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != ln.Addr().String() {
+		if r.Host != at {
 			http.Error(w, "wrong address", http.StatusForbidden)
 			return
 		}
@@ -281,16 +327,16 @@ func (l *launcher) open(ctx context.Context, id string) error {
 		}
 		out, err := output(s.t3(r.Context(), "auth", "pairing", "create", "--base-url", base, "--ttl", "2m", "--label", "organiser", "--json",
 			"--scope", "orchestration:read", "--scope", "filesystem:read", "--scope", "diagnostics:read"))
-		at := strings.Index(out, base+"/pair")
-		if err != nil || at < 0 {
+		i := strings.Index(out, base+"/pair")
+		if err != nil || i < 0 {
 			http.Error(w, "T3 Code gave no way in", http.StatusBadGateway)
 			return
 		}
-		link, _, _ := strings.Cut(out[at:], `"`)
+		link, _, _ := strings.Cut(out[i:], `"`)
 		http.Redirect(w, r, link, http.StatusSeeOther)
 	})}
 	context.AfterFunc(ctx, func() { srv.Close() })
-	fmt.Printf("%s is at %s/enter (read only, until you press Ctrl+C)\n", id, base)
+	fmt.Printf("%s is at %s/enter until you press Ctrl+C. The page comes from the sandbox: look, but type nothing into it.\n", id, base)
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

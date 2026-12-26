@@ -9,7 +9,8 @@ cat > root.tar
 tar -xf root.tar --strip-components=1 --wildcards 'boot/vmlinuz-*' 'boot/initrd.img-*'
 mv vmlinuz-* vmlinuz
 mv initrd.img-* initrd.img
-mke2fs -q -t ext4 -m 0 -d root.tar root.raw "$size"
+# 3 % stays reserved for root, so box can save the entry on a full disk.
+mke2fs -q -t ext4 -m 3 -d root.tar root.raw "$size"
 qemu-img convert -O qcow2 root.raw root.qcow2.part
 rm root.raw root.tar
 mv root.qcow2.part root.qcow2 # last, so a half-made disk is never used

@@ -88,6 +88,7 @@ func (l *launcher) check(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		defer s.lock.Close()
 		live, unlink := context.WithCancel(ctx)
 		defer unlink()
 		if !l.keep {
@@ -156,19 +157,21 @@ func (l *launcher) check(ctx context.Context) error {
 
 // temporary makes a session that is not part of the round, in a fresh folder.
 func (l *launcher) temporary(ctx context.Context, slot round.Slot, key string) (*session, error) {
-	d := l.dir(slot.ID)
-	if err := os.RemoveAll(d); err != nil {
-		return nil, err
-	}
-	s, err := l.session(ctx, slot, key)
+	s, err := l.session(ctx, slot, key, true)
 	if err != nil {
 		return nil, err
 	}
 	s.temp = true
 	if !s.hasImage(ctx, s.tag) {
-		return nil, fmt.Errorf("%s has no current image: run launch image", slot.On.Name)
+		err = fmt.Errorf("%s has no current image: run launch image", slot.On.Name)
+	} else {
+		err = s.remove(ctx) // left by an earlier test
 	}
-	return s, s.remove(ctx) // left by an earlier test
+	if err != nil {
+		s.lock.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 const question = `This is a short rehearsal. Do exactly these steps and nothing else.
@@ -208,6 +211,7 @@ func (l *launcher) trial(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		defer s.lock.Close()
 		live, unlink := context.WithCancel(ctx)
 		defer unlink()
 		limit, stop := context.WithTimeout(ctx, 10*time.Minute)
@@ -227,7 +231,7 @@ func (l *launcher) trial(ctx context.Context) error {
 		if s.Idle == nil {
 			return fmt.Errorf("the lead never finished: %s", why)
 		}
-		models, refused := s.calls()
+		models, refused := s.seen()
 		var u struct {
 			Helpers int
 			Total   struct{ USD float64 }
@@ -238,7 +242,7 @@ func (l *launcher) trial(ctx context.Context) error {
 		draft, _ := inside(filepath.Join(s.dir, "draft.tar.gz"), "project/answer.txt")
 		entry, _ := inside(filepath.Join(s.dir, "entry.tar.gz"), "project/answer.txt")
 		heard := strings.TrimSpace(draft) == "" && strings.TrimSpace(entry) == "heron"
-		s.say("%s after %s, clock understood: %t, feedback used: %t (%s), helpers: %d, $%.2f at API rates, models: %s\n%s", why, s.Idle.Sub(*s.Started).Round(time.Second),
+		s.say("%s after %s, clock understood: %t, feedback used: %t (%s), helpers: %d, $%.2f at API rates, models: %s\n%s", why, s.Worked,
 			seen, heard, s.Feedback, u.Helpers, u.Total.USD, strings.Join(models, " "), said)
 		if len(refused) > 0 {
 			s.say("refused requests: %s", strings.Join(refused, " "))
@@ -274,7 +278,7 @@ func inside(archive, name string) (string, error) {
 }
 
 // calls sums up models.jsonl.
-func (s *session) calls() (used, refused []string) {
+func (s *session) seen() (used, refused []string) {
 	f, err := os.Open(filepath.Join(s.dir, "models.jsonl"))
 	if err != nil {
 		return

@@ -16,6 +16,7 @@ import (
 
 	"github.com/hotchi-dev/ahbs/internal/pipe"
 	"github.com/hotchi-dev/ahbs/internal/round"
+	"github.com/hotchi-dev/ahbs/usage"
 )
 
 // The draft is copied after planning and implementation. RULES.md and
@@ -32,11 +33,12 @@ type record struct {
 	ID, Node, Sandbox, Image, Commit        string
 	Task, Language, Model, Provider, Effort string
 	Repeat, Wave                            int
-	Status                                  string // starting, running, saving, done, failed
+	Status                                  string // starting, running, saving, done
 	Thread                                  string `json:",omitempty"`
 	Started                                 *time.Time
 	Idle                                    *time.Time `json:",omitempty"` // the lead stopped working
 	Ended                                   *time.Time `json:",omitempty"`
+	Worked                                  string     `json:",omitempty"` // from the prompt to the last answer of a model
 	Why                                     string     `json:",omitempty"`
 	Feedback                                string     `json:",omitempty"` // left, or sent
 	Resumed                                 int        // times the lead was told to go on after an error
@@ -50,6 +52,7 @@ type session struct {
 	round.Slot
 	record
 	dir   string
+	lock  *os.File
 	temp  bool // not part of the round
 	quiet int  // looks in a row that found nothing running
 	gate  *gate
@@ -68,14 +71,21 @@ func (s *session) say(f string, a ...any) {
 	fmt.Printf("%s  %-26s %s\n", time.Now().Format("3:04:05 pm"), s.sandbox.id, fmt.Sprintf(f, a...))
 }
 
-// open takes hold of a session's folder. Only one launcher may look after it.
-func (l *launcher) session(ctx context.Context, slot round.Slot, key string) (*session, error) {
+// session takes hold of a session's folder, which only one launcher may look
+// after. With empty set, what an earlier test left in it goes.
+func (l *launcher) session(ctx context.Context, slot round.Slot, key string, empty bool) (s *session, err error) {
+	defer func() {
+		if err != nil && s != nil && s.lock != nil {
+			s.lock.Close()
+			s = nil
+		}
+	}()
 	h := host{slot.On, l}
 	tag, err := h.tag(ctx)
 	if err != nil {
 		return nil, err
 	}
-	s := &session{sandbox: sandbox{h, slot.ID, tag}, Slot: slot, dir: l.dir(slot.ID)}
+	s = &session{sandbox: sandbox{h, slot.ID, tag}, Slot: slot, dir: l.dir(slot.ID)}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -84,18 +94,33 @@ func (l *launcher) session(ctx context.Context, slot round.Slot, key string) (*s
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
 		return nil, errors.New("another launcher is running this session")
 	}
-	context.AfterFunc(ctx, func() { f.Close() })
-	if b, err := os.ReadFile(filepath.Join(s.dir, "run.json")); err == nil {
+	s.lock = f // until the process ends, or the session is let go
+	if empty {
+		old, err := os.ReadDir(s.dir)
+		for _, e := range old {
+			if e.Name() != "lock" {
+				err = errors.Join(err, os.Remove(s.path(e.Name())))
+			}
+		}
+		if err != nil {
+			return s, err
+		}
+	}
+	b, err := os.ReadFile(s.path("run.json"))
+	if err == nil {
 		if err := json.Unmarshal(b, &s.record); err != nil {
-			return nil, fmt.Errorf("run.json: %w", err)
+			return s, fmt.Errorf("run.json: %w", err)
 		}
 		s.tag = s.Image
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return s, err // not a new session, just one that cannot be read
 	} else {
 		commit, err := output(h.local(ctx, "git", "-C", l.root, "rev-parse", "HEAD"))
 		if err != nil {
-			return nil, err
+			return s, err
 		}
 		s.record = record{ID: slot.ID, Node: slot.On.Name, Sandbox: slot.On.Sandbox, Image: tag, Commit: commit, Task: slot.Program.ID, Language: slot.Language,
 			Model: slot.Model.ID, Provider: slot.Model.Provider, Effort: slot.Model.Effort, Repeat: slot.Repeat, Wave: slot.Wave}
@@ -155,6 +180,8 @@ func (s *session) begin(ctx context.Context, text string, draft, end time.Durati
 	if _, err := output(s.agent(ctx, "/opt/ahbs/clock", "start", "-project", "/work/project")); err != nil {
 		return err
 	}
+	// From here on a restarted launcher must look for the thread before it
+	// throws anything away. box knows that the session has started.
 	st, err := s.ctl(ctx, fmt.Sprintf("start?draft=%s&end=%s", draft, end))
 	if err != nil {
 		return err
@@ -167,10 +194,14 @@ func (s *session) begin(ctx context.Context, text string, draft, end time.Durati
 	if err != nil {
 		return fmt.Errorf("start the thread: %w", err)
 	}
-	if s.Thread = find(out, "threadId"); s.Thread == "" {
-		return fmt.Errorf("T3 Code gave no thread id: %s", tail(out, 300))
+	return s.running(find(out, "threadId"))
+}
+
+func (s *session) running(thread string) error {
+	if thread == "" {
+		return errors.New("T3 Code gave no thread id")
 	}
-	s.Status = "running"
+	s.Thread, s.Status = thread, "running"
 	return s.save()
 }
 
@@ -258,7 +289,15 @@ func (s *session) tell(ctx context.Context, text string) error {
 	return err
 }
 
-const feedbackPath = "/work/feedback.md"
+// feedbackPath is in a folder only root can change. /work is not.
+const feedbackPath = "/opt/ahbs/feedback.md"
+
+func (s *session) path(n string) string { return filepath.Join(s.dir, n) }
+
+func (s *session) have(n string) bool {
+	_, err := os.Stat(s.path(n))
+	return err == nil
+}
 
 // watch looks after a running session until it is over and says why it ended.
 func (s *session) watch(ctx context.Context) (why string, err error) {
@@ -284,8 +323,15 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 		if st.Stopped {
 			return "time limit", nil
 		}
-		if _, err := os.Stat(filepath.Join(s.dir, "finish")); err == nil {
+		if s.have("finish") {
 			return "ended by the organiser", nil
+		}
+		if slices.Contains(st.Copied, "draft") && !s.have("draft.tar.gz") { // the judges are waiting for it
+			if err := s.fetch(ctx, s.path("draft.tar.gz"), "cat", "/var/ahbs/draft.tar.gz"); err != nil {
+				s.say("%v", err)
+			} else {
+				s.say("the draft is ready for the judges: %s", s.path("draft.tar.gz"))
+			}
 		}
 		t, _, err := s.thread(ctx, 1)
 		if err != nil {
@@ -305,8 +351,9 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 		} else if done != "" {
 			return done, nil
 		}
+		s.Worked = s.worked(st.End)
 		if err := s.save(); err != nil {
-			return "", err
+			s.say("%v", err) // a full disk here must not end a session there
 		}
 	}
 }
@@ -320,7 +367,7 @@ func (s *session) step(ctx context.Context, st boxState, t thread) (done string,
 	if now := time.Now(); now.After(*st.End) {
 		return "", nil // box ends it
 	}
-	notes, err := os.ReadFile(filepath.Join(s.dir, "feedback.md"))
+	notes, err := os.ReadFile(s.path("feedback.md"))
 	if err == nil && s.Feedback == "" && slices.Contains(st.Copied, "draft") {
 		// The clock tells a working lead about this file on its next turn.
 		if err := s.write(ctx, bytes.NewReader(notes), "sh", "-c", "cat > "+feedbackPath+".part && chmod 644 "+feedbackPath+".part && mv "+feedbackPath+".part "+feedbackPath); err != nil {
@@ -347,8 +394,10 @@ func (s *session) step(ctx context.Context, st boxState, t thread) (done string,
 		if told, err := output(s.agent(ctx, "/opt/ahbs/clock", "told")); err == nil && told == "yes" {
 			return "finished", nil
 		}
+		if err := s.tell(ctx, "The judges' feedback on your draft is below. You have until the time limit to act on it.\n\n"+string(notes)); err != nil {
+			return "", err // again at the next look
+		}
 		s.Feedback = "sent"
-		return "", s.tell(ctx, "The judges' feedback on your draft is below. You have until the time limit to act on it.\n\n"+string(notes))
 	case s.Feedback == "sent":
 		return "finished", nil
 	case time.Now().After(st.Draft.Add(feedbackFor)):
@@ -357,56 +406,149 @@ func (s *session) step(ctx context.Context, st boxState, t thread) (done string,
 	return "", nil
 }
 
-// logs are the harness's and T3 Code's own records, for the judges.
-const logs = `cd /home/agent && find .claude/projects .codex/sessions .codex/archived_sessions .gemini .t3/userdata -type f \
- -not -path '*/secrets/*' -not -name '*token*' -not -name '*.exe' -size -200M -print0 2>/dev/null | tar --null --files-from=- --ignore-failed-read --warning=no-file-changed -cz`
+// logs packs the harness's and T3 Code's own records, for the judges.
+const logs = `cd /home/agent || exit 1
+set --
+for d in .claude/projects .codex/sessions .codex/archived_sessions .gemini .t3/userdata; do [ -e "$d" ] && set -- "$@" "$d"; done
+exec tar --exclude='*/secrets' --exclude='*token*' --warning=no-file-changed -cz "$@"`
 
-// collect ends the session and saves it. The sandbox only goes once all of it
-// is here.
+// collect ends the session and saves it. Without the entry, the trace and what
+// box noted there is no result, so their absence is an error. The rest comes
+// from folders the agent could have damaged, and is only noted when missing.
 func (s *session) collect(ctx context.Context) error {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
 	defer stop()
-	if _, err := s.ctl(ctx, "finish"); err != nil {
+	st, err := s.ctl(ctx, "finish")
+	if err != nil {
 		return err
 	}
-	p := func(n string) string { return filepath.Join(s.dir, n) }
-	errs := []error{
-		s.fetch(ctx, p("entry.tar.gz"), "cat", "/var/ahbs/entry.tar.gz"),
-		s.fetch(ctx, p("resources.jsonl"), "cat", "/var/ahbs/resources.jsonl"),
-		s.fetch(ctx, p("box.json"), "cat", "/var/ahbs/state.json"),
-		s.fetch(ctx, p("clock.tar.gz"), "tar", "-C", "/tmp", "-cz", "ahbs-clock"),
-		s.fetch(ctx, p("logs.tar.gz"), "sh", "-c", logs),
+	if !slices.Contains(st.Copied, "entry") {
+		return fmt.Errorf("the entry could not be copied: %s", strings.Join(st.Errors, "; "))
 	}
-	// The logs are saved, so a count that fails here can be made later.
-	if err := s.fetch(ctx, p("usage.json"), boxBin, "as", "/opt/ahbs/clock", "usage"); err != nil {
-		s.Notes = append(s.Notes, err.Error())
+	must := []string{"entry.tar.gz", "resources.jsonl", "state.json"}
+	if slices.Contains(st.Copied, "draft") && !s.have("draft.tar.gz") {
+		must = append(must, "draft.tar.gz")
 	}
-	if st, err := s.status(ctx); err == nil && slices.Contains(st.Copied, "draft") {
-		errs = append(errs, s.fetch(ctx, p("draft.tar.gz"), "cat", "/var/ahbs/draft.tar.gz"))
+	for _, n := range must {
+		if err := s.fetch(ctx, s.path(n), "cat", "/var/ahbs/"+n); err != nil {
+			return err
+		}
 	}
-	return errors.Join(errs...)
+	s.Notes = nil
+	for _, e := range st.Errors {
+		s.Notes = append(s.Notes, "box: "+e)
+	}
+	if st.Draft != nil && st.End != nil && time.Now().After(*st.Draft) && !s.have("draft.tar.gz") {
+		s.Notes = append(s.Notes, "there is no draft")
+	}
+	for n, argv := range map[string][]string{
+		"usage.json":   {"/opt/ahbs/clock", "usage"},
+		"clock.tar.gz": {"tar", "-C", "/tmp", "-cz", "ahbs-clock"},
+		"logs.tar.gz":  {"sh", "-c", logs},
+	} {
+		var err error
+		for range 3 {
+			if err = s.fetch(ctx, s.path(n), append([]string{boxBin, "as"}, argv...)...); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			if _, e := s.status(ctx); e != nil {
+				return errors.Join(err, e) // the connection, not the file
+			}
+			s.Notes = append(s.Notes, err.Error())
+		}
+	}
+	return s.count()
 }
 
-// close saves the session, removes its sandbox and writes the last record.
+// count writes metered.json, the tokens and cost the launcher saw itself, and
+// compares them with what the harness wrote down.
+func (s *session) count() error {
+	cs, err := calls(s.path("models.jsonl"))
+	if err != nil {
+		return err
+	}
+	type file struct {
+		usage.Report
+		Total usage.Total
+		Rates string
+	}
+	r := metered(cs)
+	mine := file{r, r.Total(), usage.Pinned.Source + ", " + usage.Pinned.Fetched}
+	b, _ := json.MarshalIndent(mine, "", "  ")
+	if err := os.WriteFile(s.path("metered.json"), append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	var theirs file
+	if b, err := os.ReadFile(s.path("usage.json")); err == nil && json.Unmarshal(b, &theirs) == nil {
+		x, y := mine.Total.Input()+mine.Total.Output, theirs.Total.Input()+theirs.Total.Output
+		if diff := max(x-y, y-x); diff*50 > x {
+			s.Notes = append(s.Notes, fmt.Sprintf("the harness counted %d tokens, the launcher %d", y, x))
+		}
+	}
+	return nil
+}
+
+// worked is the time from the prompt to the last answer of a model, within the
+// limit. It does not depend on when anybody looked.
+func (s *session) worked(end *time.Time) string {
+	last := s.gate.last.Load()
+	if last == nil || s.Started == nil {
+		return ""
+	}
+	if end != nil && last.After(*end) {
+		last = end
+	}
+	return last.Sub(*s.Started).Round(time.Second).String()
+}
+
+// close saves the session, removes its sandbox and writes the last record. If
+// saving fails, the sandbox stays and the next launcher tries again.
 func (s *session) close(ctx context.Context, why string) error {
-	now := time.Now().UTC()
-	s.Status, s.Why, s.Ended = "saving", why, &now
+	if s.Ended == nil {
+		now := time.Now().UTC()
+		s.Status, s.Why, s.Ended = "saving", why, &now
+	}
 	if err := s.save(); err != nil {
 		return err
 	}
-	if err := s.collect(ctx); err != nil {
-		s.Status = "failed"
-		s.save()
-		return fmt.Errorf("the sandbox %s stays because saving it failed: %w", s.name(), err)
+	var err error
+	for try := range 5 {
+		if err = s.collect(ctx); err == nil || ctx.Err() != nil {
+			break
+		}
+		s.say("saving failed: %v", err)
+		if try < 4 && !s.temp {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Minute):
+			}
+		}
 	}
-	s.Status = "done"
+	if err != nil {
+		s.save()
+		return fmt.Errorf("%s stays because it could not be saved. Run the same command to try again: %w", s.name(), err)
+	}
+	var end *time.Time
+	if s.Started != nil {
+		e := s.Started.Add(time.Duration(s.l.Hours) * time.Hour)
+		end = &e
+	}
+	s.Status, s.Worked = "done", s.worked(end)
+	for _, n := range s.Notes {
+		s.say("note: %s", n)
+	}
 	if s.l.keep {
 		s.say("saved, sandbox kept")
 		return s.save()
 	}
+	if err := s.save(); err != nil {
+		return err
+	}
 	if err := s.remove(ctx); err != nil {
-		return errors.Join(s.save(), fmt.Errorf("saved, but the sandbox %s could not be removed: %w", s.name(), err))
+		return fmt.Errorf("saved, but %s could not be removed: %w", s.name(), err)
 	}
 	s.say("saved and removed (%s)", why)
-	return s.save()
+	return nil
 }
