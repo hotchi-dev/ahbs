@@ -9,6 +9,7 @@
 //	clock status               print the full line an agent would see
 //	clock app -- CMD ARGS      run the built app and measure it (used by ./run)
 //	clock usage                print the run's tokens and cost as JSON
+//	clock told                 say whether the lead was told about the judges' feedback
 package main
 
 import (
@@ -29,10 +30,10 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fail(errors.New("usage: clock start|hook|config|status|app|usage"))
+		fail(errors.New("usage: clock start|hook|config|status|app|usage|told"))
 	}
 	home, _ := os.UserHomeDir()
-	c := clock{dir: env("AHBS_STATE", "/tmp/ahbs-clock"), cgroup: env("AHBS_CGROUP", "/sys/fs/cgroup"), home: env("AHBS_HOME", home), now: time.Now}
+	c := clock{dir: env("AHBS_STATE", "/tmp/ahbs-clock"), cgroup: env("AHBS_CGROUP", "/sys/fs/cgroup"), home: env("AHBS_HOME", home), feedback: env("AHBS_FEEDBACK", "/opt/ahbs/feedback.md"), now: time.Now}
 	arg := ""
 	if len(os.Args) > 2 {
 		arg = os.Args[2]
@@ -57,6 +58,10 @@ func main() {
 		s, err := c.state()
 		fail(err)
 		fmt.Println(c.line(&s, c.now(), true))
+	case "told":
+		s, err := c.state()
+		fail(err)
+		fmt.Println(map[bool]string{true: "yes", false: "no"}[s.Told])
 	case "app":
 		args := os.Args[2:]
 		if arg == "--" {
@@ -133,6 +138,7 @@ const fullEvery = 5 * time.Minute
 
 type clock struct {
 	dir, cgroup, home string
+	feedback          string // where the judges' notes on the draft appear
 	now               func() time.Time
 }
 
@@ -144,6 +150,7 @@ type state struct {
 	Shown   time.Time // last line sent
 	Full    time.Time // last full line sent
 	Phase   int       // phase named in it
+	Told    bool      // the lead knows about the feedback
 	CPUAt   time.Time
 	CPUUsec uint64
 }
@@ -272,6 +279,12 @@ func (c clock) hook(harness string, in io.Reader, out io.Writer) error {
 	i, _ := phase(now.Sub(s.Start))
 	full := e.Agent == "" && (now.Sub(s.Full) >= fullEvery || i != s.Phase)
 	text := c.line(&s, now, full)
+	if e.Agent == "" && !s.Told {
+		if _, err := os.Stat(c.feedback); err == nil {
+			s.Told = true
+			text = "The judges' feedback on your draft is in " + c.feedback + ". " + text
+		}
+	}
 	s.Shown = now
 	if full {
 		s.Full = now

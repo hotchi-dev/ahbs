@@ -1,0 +1,33 @@
+#!/bin/sh
+# The first process of a session's VM. It sets up what a container engine
+# would, puts everything under one cgroup and hands over to box.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+for m in proc:/proc sysfs:/sys devtmpfs:/dev tmpfs:/run; do
+  mountpoint -q "${m#*:}" || mount -t "${m%%:*}" none "${m#*:}"
+done
+mkdir -p /dev/pts /dev/shm /run/sshd
+mountpoint -q /dev/pts || mount -t devpts -o gid=5,mode=620 none /dev/pts
+mount -t tmpfs none /dev/shm
+mount -t cgroup2 none /sys/fs/cgroup
+hostname sandbox
+ip link set lo up
+for d in /sys/class/net/*/device; do
+  nic=$(basename "${d%/device}")
+  ip address add 10.0.2.15/24 dev "$nic" && ip link set "$nic" up
+done
+modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null
+[ -e /dev/kvm ] && chgrp kvm /dev/kvm && chmod 660 /dev/kvm
+modprobe qemu_fw_cfg
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+cat /sys/firmware/qemu_fw_cfg/by_name/opt/ahbs/key/raw > /root/.ssh/authorized_keys
+ssh-keygen -A >/dev/null
+
+echo '+cpu +memory +pids' > /sys/fs/cgroup/cgroup.subtree_control
+g=/sys/fs/cgroup/ahbs
+mkdir "$g"
+awk '/^MemTotal/{printf "%d\n", $2 * 1024}' /proc/meminfo > "$g/memory.max"
+echo "$(nproc)00000 100000" > "$g/cpu.max"
+echo $$ > "$g/cgroup.procs"
+/usr/sbin/sshd
+export AHBS_CGROUP="$g" AHBS_WEB=pipe
+exec tini -- /opt/ahbs/box serve

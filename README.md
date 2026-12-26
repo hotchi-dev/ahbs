@@ -11,10 +11,11 @@ spreads the sessions over as many computers as you have.
 | [`skills/`](skills/README.md) | the guides contestants may use, and the one that makes the results PDF |
 | [`round.json`](round.json) | this round: tasks, languages, models, limits |
 | [`plan/`](plan/main.go) | turns the round and your nodes into a schedule |
+| [`launch/`](launch/main.go) | runs the sessions and saves what they made |
+| [`image/`](image/Containerfile), [`box/`](box/main.go) | the sandbox, and the program that looks after it from inside |
 | [`clock/`](clock/main.go) | tells each agent the time, its budget and its resource use on every turn |
 | [`usage/`](usage/usage.go) | counts tokens and prices them at API rates |
 | [`nodes/`](nodes/k3s.yaml) | limits for nodes that are Kubernetes clusters |
-| [`t3/`](t3/codex) | what T3 Code needs in a sandbox |
 
 The code, tasks and rules are under the [MIT license](LICENSE), except
 `skills/property-based-testing`, which is CC BY-SA 4.0. Credits are in
@@ -31,15 +32,24 @@ mkdir -p results && go run ./plan > results/schedule.csv
 Everything about your own computers goes into `config.local.json`. Git ignores
 every `*.local.json` and `*.local.yaml` file, `.env` and `results/`.
 
-| Field | Meaning |
+| Field of a node | Meaning |
 |---|---|
-| `name` | the node, and its environment name in T3 Code |
-| `ssh` | SSH alias, left out for the computer you run `plan` on |
+| `name` | what you call it |
+| `ssh` | SSH alias, left out for the computer you run the tools on |
 | `sandbox` | `vm`, `container` or `pod` |
+| `engine` | `docker` (default), `podman`, or `colima` for VMs on a Mac |
+| `kubectl`, `kube_node` | for pods: the command that reaches the cluster, and the node's name there |
 | `at_once` | sessions at the same time |
 | `keep_gib` | memory to leave for everything else |
-| `disk` | folder on an SSD for the sessions, default the home folder |
+| `disk` | folder on an SSD for the sessions, default wherever the engine keeps its data |
 | `sets` | `task/run` for all languages, or `task/run/language` |
+
+| Other field | Meaning |
+|---|---|
+| `models.url` | a service with the Anthropic, OpenAI and Gemini APIs, such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) |
+| `models.key_file` | file with its key, as plain text or JSON with `apiKey` |
+| `deny_hosts` | web hosts sessions may not reach, subdomains included, and addresses such as `192.0.2.7` or `192.0.2.0/24`. A name does not cover other names of the same server, so add its address if nothing else shares it |
+| `templates` | private files from your own Git checkouts, which every session may read |
 
 A set is one task, language and run, built by every model. It never spans two
 nodes, so models are only compared under the same conditions. `plan` refuses a
@@ -50,47 +60,110 @@ config that leaves out a set or plans one twice. A node without sets is a spare.
 - Tasks marked `kvm` start micro VMs inside the session. They need a VM with
   nested virtualization. Most rented servers cannot do that.
 
-## Prepare a sandbox
+## Run a round
 
-Each session is its own sandbox with T3 Code, the three harnesses, Git and one
-provider's sign-in. Never mount your home folder into it.
+```sh
+go build -o bin/launch ./launch
+bin/launch image                      # build the sandbox and put it on every node
+bin/launch check                      # test an empty sandbox on every node, no model used
+bin/launch check -full                # the same with as many at once as a wave has
+bin/launch trial -node NAME -yes      # a two-minute rehearsal with each model
+bin/launch run -wave 1                # list what would run, then add -yes
+bin/launch status
+```
 
-1. Build the clock: `CGO_ENABLED=0 go build -o /opt/ahbs/clock ./clock`.
-2. Add its hook for each harness:
+Keep `launch run` alive for the whole wave, for example with
+`systemd-run --user --working-directory=$PWD bin/launch run -wave 1 -yes`. Do
+not start it from an agent's thread: when T3 Code updates itself, it ends
+everything that was started there. If it stops, start the same command again.
+It picks up its sessions, and their requests wait up to three minutes for it.
+That also goes for sessions that could not be saved: their sandboxes stay until
+they are.
 
-   | T3 provider | Hook file | Also |
-   |---|---|---|
-   | `claudeAgent` | merge `clock config claude` into `~/.claude/settings.json` | |
-   | `codex` | `clock config codex` in `~/.codex/hooks.json` | set [`t3/codex`](t3/codex) as the Codex binary path |
-   | `antigravity` | `clock config antigravity` in `~/.gemini/config/hooks.json` | |
+At 2:00 the launcher saves each draft for the judges and says where it is.
 
-3. Put the task in a Git repository and commit it. Its `./run` starts the
-   program with `clock app -- COMMAND`, which measures memory and CPU.
-4. In a VM, run T3 Code in a systemd slice with the limits set, and point
-   `AHBS_CGROUP` at that slice.
-5. Run `clock start -project DIR` as the prompt is sent. It cannot be reset.
-6. Check in a trial that the agent sees the line below.
+While a wave runs:
+
+| Command | What it does |
+|---|---|
+| `launch open ID` | shows a session's T3 Code in your browser. The contestant could change that page, so only look |
+| `launch feedback ID FILE` | hands over the judges' notes on the draft |
+| `launch finish ID` | ends a session early and saves it |
+
+### What a sandbox is
+
+- **One session each,** with T3 Code, the three harnesses and the tools for all
+  languages. [`versions.json`](image/versions.json) pins what the makers of the
+  models publish. Every node of an architecture runs the same image.
+- **No key.** The launcher adds it to model requests on its own computer, and
+  passes only the models that lead may use ([`round.json`](round.json)).
+- **No network of its own.** Containers and VMs reach public HTTPS sites through
+  the launcher, and nothing private. Pods use the cluster's network, so apply
+  [`nodes/k3s.yaml`](nodes/k3s.yaml) first.
+- **Its own clockwork.** `box` runs as root inside, out of the agent's reach. It
+  records CPU and memory every second and copies the project at 2:00. At 4:00 it
+  ends the agent's processes and copies the project again, launcher or not.
+- **Marked.** Everything the launcher makes on a node has its id, which is in
+  `results/owner`, in its name and on it. It deletes only what has that mark.
+- **Not root for the agent.** Packages come from each language's own manager.
+
+A `vm` on Linux needs Docker and `/dev/kvm`, nothing else. Disk use is limited
+to the 64 GB in VMs and pods. In a container it is only recorded.
+
+### What is saved
+
+In `results/sessions/ID/`:
+
+| File | From | What it is |
+|---|---|---|
+| `run.json` | launcher | what ran where, how long the lead worked, and anything odd |
+| `metered.json` | launcher | tokens and cost, counted from the models' answers. The share of helpers is the harness's |
+| `models.jsonl`, `web.jsonl` | launcher | every request it passed on |
+| `entry.tar.gz`, `draft.tar.gz` | sandbox | the project at the end and at 2:00 |
+| `resources.jsonl` | sandbox, root | CPU and memory every second |
+| `state.json` | sandbox, root | what `box` did and when |
+| `usage.json` | sandbox | the harness's own token count, split into lead and helpers |
+| `logs.tar.gz`, `clock.tar.gz` | sandbox | the records of the harness, T3 Code and the clock |
+
+The agent can write to what the last two rows and the project come from, so
+treat them as untrusted. Missing or doubtful data is listed under `Notes` in
+`run.json`. Without the entry, the trace and the state, a session does not count
+as saved, and the launcher tries again. If something else is missing, it stops
+the sandbox but keeps it.
+
+Make the PDF with the [`ahbs`](skills/ahbs/SKILL.md) skill.
+
+## The clock
 
 > Time: 1:05 pm PST. Implementation: 55m left. Run: 1h05m used, 2h55m left.
 
-Every five minutes, and when a phase changes, the lead also sees tokens, cost,
-container and app use, and code size by language. Hook text is read again on
-every later turn, so the long line is not sent each time.
+Every turn starts with that line. Every five minutes, and when a phase changes,
+the lead also sees tokens, cost, container and app use, and code size by
+language. Hook text is read again on every later turn, so the long line is not
+sent each time. To use the clock elsewhere, write `clock config HARNESS` to:
 
-Afterwards save `clock usage` before the sandbox goes, stop the sandbox at the
-time limit from outside, and make the PDF with the [`ahbs`](skills/ahbs/SKILL.md)
-skill.
+| Harness | File |
+|---|---|
+| `claude` | `/etc/claude-code/managed-settings.json` |
+| `codex` | `/etc/codex/requirements.toml` |
+| `antigravity` | `hooks.json` in `~/.gemini/config`, or in `userdata/providers/antigravity/SHA256/config` of the T3 Code folder, where SHA256 is that of the provider entry's name |
 
 ## Status
 
-- Tested: the schedule, the token counts, the PDF, the Java bridge, and the
-  clock in Claude Code and Codex from the command line.
-- Not tested yet: the clock inside T3 Code, and in Antigravity at all.
-- Not built yet: sandbox images, a launcher, and `lab`, the command that runs
-  the four distributions of the infrastructure task.
+- Tested with real models: a two-minute rehearsal of each lead in T3 Code, from
+  the prompt over the draft, the judges' feedback and the clock to the saved
+  entry, with one subagent each. The launcher's token counts were the same as
+  the harnesses'. Two leads were stopped by a short time limit while they worked.
+- Tested without a model: `launch check` on VMs under Linux, on containers with
+  Podman, and on Colima VMs on an Apple silicon Mac. With `-full`, ten VMs and
+  four containers at once.
+- Tested by killing the launcher during a session: the restarted one went on.
+- Not tested yet: pods, and sessions of full length.
+- Not built yet: `lab`, the command that runs the four distributions of the
+  infrastructure task. `launch run` refuses that task until it exists.
 - The scripts that run judges and hidden checks are not here. The PDF skill
-  says which tables it needs from them.
-- Hidden checks are not published. They would stop being hidden.
+  says which tables it needs from them. Hidden checks stay unpublished, or they
+  would stop being hidden.
 
 `go test ./...` tests the tools. `skills/ahbs/scripts/study.sh test` tests the
 PDF. `tasks/route/java/test.sh` tests the Java bridge.

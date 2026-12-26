@@ -23,6 +23,10 @@ Change a number there and here together.
 - Public research is allowed. Private repositories, other sessions, earlier
   results and hidden checks are not.
 - The guides in [`skills/`](skills/README.md) are available to everyone.
+- The organiser may add private templates. Every session of the round gets the
+  same ones.
+- Nobody answers questions during a run. If a provider error stops the lead, it
+  is told to go on.
 
 ## Helpers
 
@@ -45,18 +49,27 @@ what they do and at which reasoning level. It may not use another provider.
 | Fixes | 90 min |
 
 The limit is 4 hours, helpers included. The lead budgets it. The clock keeps
-running during provider limits and mistakes. At 4 hours tools stop, and what is
-in the project is the entry. Finishing early is fine.
+running during provider limits and mistakes. At 4 hours everything in the
+sandbox ends, and what is in the project then is the entry. Write the report
+before. Finishing early is fine.
 
-The judges read the draft at 2:00 and every session gets feedback in the same
-form. Judges say what is wrong or missing, not how to fix it.
+An entry is copied without folders that a build restores, such as `target` and
+`node_modules`. Packed, it may have 4 GB. If it is larger, files over 20 MB are
+left out.
+
+The draft is copied at 2:00. Judges read that copy, and every session gets
+feedback in the same form by 2:30. Judges say what is wrong or missing, not how
+to fix it. Later notes are not passed on. A lead that stops before 2:00 gets its
+feedback all the same. A run ends when the lead stops after its feedback. If
+none came by 2:30, it ends the next time the lead stops.
 
 ## Judging
 
 1. **Hidden checks** run the entry on inputs it has not seen.
-2. **Measurements:** time, tokens, cost at API rates, container and app memory,
-   CPU. Finished apps are timed again one at a time, with all 8 cores, on the
-   same computer.
+2. **Measurements:** time from the prompt to the last answer of a model, or to
+   the limit if the lead was still at work. Tokens, cost at API rates, container
+   and app memory, CPU. Finished apps are timed again one at a time, with all 8
+   cores, on the same computer.
 3. **Ratings** from 0 to 100 by several AI judges. They read the code and logs
    and do not know which model wrote them.
 

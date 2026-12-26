@@ -50,8 +50,9 @@ $S collect DIR ENTRIES SCORES CELLS [USAGE]   # writes DIR/runs.csv
   `project/model/effort/language`.
 - `CELLS` has the hidden-check result: `cell_id` and `withheld_outcome`, one of
   `finished`, `open` or `failed`.
-- `USAGE` is the folder of `<slot>.json` files from
-  `clock usage`, required for `model`.
+- `USAGE` is a folder of `<slot>.json` files, required for `model`. Copy each
+  session's `metered.json` there. The launcher counted it. `usage.json` is the
+  harness's own count, which the agent could have edited.
 - With several runs per combination, add a `repeat` column to `ENTRIES` and end
   each `cell_id` with `/<repeat>`. Add `app_s` when app speed was measured.
 - Add a `machine` column when runs were spread out. A set of models split over

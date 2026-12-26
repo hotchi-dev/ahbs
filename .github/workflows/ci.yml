@@ -14,7 +14,7 @@ jobs:
         with: {go-version: stable, cache: false}
       - run: go vet ./... && go test ./...
       - run: go run ./plan -config config.example.json
-      - run: shellcheck t3/codex tasks/route/java/test.sh skills/ahbs/scripts/study.sh
+      - run: shellcheck image/init image/vm-* tasks/route/java/test.sh skills/ahbs/scripts/study.sh
   pdf:
     runs-on: ubuntu-24.04
     steps:

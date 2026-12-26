@@ -286,7 +286,7 @@ func TestStartOnce(t *testing.T) {
 func TestConfig(t *testing.T) {
 	for h, event := range map[string]string{"claude": "PostToolBatch", "codex": "PostToolUse", "antigravity": "PreInvocation"} {
 		b, err := config(h, "/opt/ahbs/clock")
-		if err != nil || !json.Valid(b) || !strings.Contains(string(b), event) || !strings.Contains(string(b), "/opt/ahbs/clock hook "+h) {
+		if err != nil || json.Valid(b) != (h != "codex") || !strings.Contains(string(b), event) || !strings.Contains(string(b), "/opt/ahbs/clock hook "+h) {
 			t.Error(h, err, string(b))
 		}
 	}

@@ -1,0 +1,63 @@
+# The sandbox of one session. The build context holds only the box and clock
+# binaries; `launch image` makes it. No sign-in or key is ever part of it.
+#
+# Targets: sandbox (containers, pods), vm (the same root disk with a kernel)
+# and vmhost (QEMU, which boots that disk).
+FROM docker.io/library/golang:trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go
+FROM docker.io/library/rust:trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust
+RUN rustup component add clippy rustfmt
+
+FROM docker.io/library/node:24-trixie@sha256:d1ad65ef0c4244223de9fb5fb5752cf756231585484fd1de67e1d66e156ca4c5 AS tools
+ARG TARGETARCH T3_VERSION CLAUDE_VERSION CODEX_VERSION UV_VERSION TYPESCRIPT_VERSION AGY_BUILD AGY_SHA512_amd64 AGY_SHA512_arm64
+RUN apt-get update -q \
+ && apt-get install -qy --no-install-recommends build-essential chromium cmake fd-find file git iproute2 jq less \
+      openjdk-21-jdk-headless pkg-config procps python3-pip python3-pytest python3-venv ripgrep sqlite3 tini unzip xz-utils zip \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=go /usr/local/go /usr/local/go
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+RUN npm install --global --no-fund --no-audit "t3@$T3_VERSION" "@anthropic-ai/claude-code@$CLAUDE_VERSION" \
+      "@openai/codex@$CODEX_VERSION" "typescript@$TYPESCRIPT_VERSION" \
+ && npm cache clean --force \
+ && pip install --break-system-packages --no-cache-dir "uv==$UV_VERSION"
+RUN case "$TARGETARCH" in amd64) dir=linux-x64 file=cli_linux_x64 sum=$AGY_SHA512_amd64 ;; arm64) dir=linux-arm file=cli_linux_arm64 sum=$AGY_SHA512_arm64 ;; esac \
+ && curl -fsSL -o /tmp/agy.tgz "https://storage.googleapis.com/antigravity-public/antigravity-cli/$AGY_BUILD/$dir/$file.tar.gz" \
+ && echo "$sum  /tmp/agy.tgz" | sha512sum -c - \
+ && mkdir /opt/antigravity && tar -xzf /tmp/agy.tgz -C /opt/antigravity --no-same-owner && rm /tmp/agy.tgz \
+ && bin=$(find /opt/antigravity -maxdepth 2 -type f -name antigravity | head -1) && test -n "$bin" && chmod 0755 "$bin" && ln -s "$bin" /usr/local/bin/antigravity
+# T3 Code downloads its own runtime on first use. Do that here, as the agent,
+# so every session has the same one. The home starts empty and links to it.
+RUN userdel --remove node && useradd --uid 10001 --user-group --create-home --shell /bin/bash agent \
+ && install -d -o agent -g agent /work && mkdir /opt/ahbs \
+ && runuser -u agent -- env HOME=/home/agent t3 --version \
+ && mv /home/agent/.t3/runtime /opt/ahbs/t3-runtime && rm -rf /home/agent \
+ && chown -R root:root /opt/ahbs/t3-runtime && chmod -R a+rX /opt/ahbs/t3-runtime
+WORKDIR /work
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/ahbs/box", "serve"]
+
+FROM tools AS sandbox
+COPY box clock /opt/ahbs/
+RUN /opt/ahbs/box versions > /opt/ahbs/versions.txt && cat /opt/ahbs/versions.txt \
+ && mkdir -p /etc/codex /etc/claude-code \
+ && /opt/ahbs/clock config codex > /etc/codex/requirements.toml \
+ && /opt/ahbs/clock config claude > /etc/claude-code/managed-settings.json
+
+FROM tools AS vmtools
+RUN apt-get update -q \
+ && apt-get install -qy --no-install-recommends linux-image-$TARGETARCH initramfs-tools kmod openssh-server \
+ && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
+ && (getent group kvm || groupadd --system kvm) && usermod --append --groups kvm agent
+
+FROM vmtools AS vm
+COPY box clock init /opt/ahbs/
+RUN /opt/ahbs/box versions > /opt/ahbs/versions.txt && cat /opt/ahbs/versions.txt \
+ && mkdir -p /etc/codex /etc/claude-code \
+ && /opt/ahbs/clock config codex > /etc/codex/requirements.toml \
+ && /opt/ahbs/clock config claude > /etc/claude-code/managed-settings.json
+
+FROM docker.io/library/debian:trixie-slim AS vmhost
+RUN apt-get update -q \
+ && apt-get install -qy --no-install-recommends e2fsprogs libarchive13t64 openssh-client qemu-system-x86 qemu-utils tini \
+ && rm -rf /var/lib/apt/lists/*
+COPY vm-disk vm-boot vm-ssh /usr/local/bin/
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/vm-boot"]

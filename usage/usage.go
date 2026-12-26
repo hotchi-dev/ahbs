@@ -107,6 +107,25 @@ func Read(home string) (Report, error) {
 	return b.Report, nil
 }
 
+// Metered is one model call that something else counted.
+type Metered struct {
+	Model string
+	Tokens
+}
+
+// Sum prices calls like Read does. Who made them, lead or helper, is unknown.
+func Sum(calls []Metered) Report {
+	b := &book{rows: map[key]*Row{}}
+	for _, c := range calls {
+		b.call(c.Model, false, c.Tokens)
+	}
+	for _, r := range b.rows {
+		b.Rows = append(b.Rows, *r)
+	}
+	sortRows(b.Rows)
+	return b.Report
+}
+
 func walk(root, ext string, f func(string)) {
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && d.Type().IsRegular() && filepath.Ext(p) == ext {
@@ -209,7 +228,7 @@ func (b *book) codex(path string) {
 		Reasoning int64 `json:"reasoning_output_tokens"`
 	}
 	var prev counter
-	model, helper, any := "", false, false
+	model, helper, any, headed := "", false, false, false
 	err := lines(path, func(l []byte) error {
 		var v struct {
 			Type    string
@@ -227,7 +246,8 @@ func (b *book) codex(path string) {
 			return err
 		}
 		switch {
-		case v.Type == "session_meta":
+		case v.Type == "session_meta" && !headed: // a helper's file repeats its parent's header after its own
+			headed = true
 			helper = v.Payload.ThreadSource == "subagent" || bytes.Contains(v.Payload.Source, []byte(`"subagent"`))
 		case v.Type == "turn_context":
 			model = v.Payload.Model

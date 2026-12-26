@@ -197,17 +197,23 @@ func measure(root string) (size, error) {
 }
 
 // config prints the hook file for a harness. bin is the clock's path inside
-// the sandbox.
+// the sandbox. Claude Code and Codex read theirs from a folder only root can
+// change. T3 Code runs Codex as a server, which skips hooks from the user's own
+// folder unless a person has approved them.
 func config(harness, bin string) ([]byte, error) {
 	run := map[string]any{"type": "command", "command": bin + " hook " + harness, "timeout": 10}
 	all := []any{map[string]any{"hooks": []any{run}}}
 	var v any
 	switch harness {
-	case "claude": // merge into ~/.claude/settings.json
+	case "claude": // /etc/claude-code/managed-settings.json
 		v = map[string]any{"hooks": map[string]any{"UserPromptSubmit": all, "PostToolBatch": all, "SubagentStart": all, "PreToolUse": all}}
-	case "codex": // ~/.codex/hooks.json
-		v = map[string]any{"hooks": map[string]any{"UserPromptSubmit": all, "PostToolUse": all, "SubagentStart": all, "PreToolUse": all}}
-	case "antigravity": // ~/.gemini/config/hooks.json
+	case "codex": // /etc/codex/requirements.toml
+		out := fmt.Sprintf("[hooks]\nmanaged_dir = %q\n", filepath.Dir(bin))
+		for _, e := range []string{"UserPromptSubmit", "PostToolUse", "SubagentStart", "PreToolUse"} {
+			out += fmt.Sprintf("\n[[hooks.%s]]\n[[hooks.%[1]s.hooks]]\ntype = \"command\"\ncommand = %q\ntimeout = 10\n", e, bin+" hook codex")
+		}
+		return []byte(out), nil
+	case "antigravity": // hooks.json in the config folder T3 Code gives it
 		v = map[string]any{"ahbs-clock": map[string]any{"PreInvocation": []any{run},
 			"PreToolUse": []any{map[string]any{"matcher": ".*", "hooks": []any{run}}}}}
 	default:
