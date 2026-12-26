@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -860,6 +861,33 @@ func TestSilenceSurvivesARestart(t *testing.T) {
 		}
 		if got := s.silent(time.Now().Add(-x.runs)); got != x.want {
 			t.Errorf("%s: %t", x.what, got)
+		}
+	}
+}
+
+// Every language starts with the same targets, and with what its build needs in Git.
+func TestStarters(t *testing.T) {
+	dirs, _ := filepath.Glob("../starter/*/Makefile")
+	if len(dirs) != len(languages) {
+		t.Fatalf("%d starters for %d languages", len(dirs), len(languages))
+	}
+	for l := range languages {
+		b, err := os.ReadFile("../starter/" + l + "/Makefile")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []string{"build", "run", "test", "check", "fmt", "vendor", "clean"} {
+			if !regexp.MustCompile(`(?m)^` + x + `:.*## \S`).Match(b) {
+				t.Errorf("%s has no target %s with a line about it", l, x)
+			}
+		}
+		for _, x := range []string{"build", "run"} {
+			if i, err := os.Stat("../starter/" + l + "/" + x); err != nil || i.Mode()&0o111 == 0 {
+				t.Errorf("%s/%s cannot be started: %v", l, x, err)
+			}
+		}
+		if b, _ := os.ReadFile("../starter/" + l + "/run"); !strings.Contains(string(b), "/opt/ahbs/clock app --") {
+			t.Errorf("%s is not measured", l)
 		}
 	}
 }
