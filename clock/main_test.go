@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hotchi-dev/ahbs/internal/round"
 )
 
 var begin = time.Date(2026, 12, 26, 20, 0, 0, 0, time.UTC) // noon PST
@@ -19,7 +22,7 @@ func fixture(t *testing.T) (*clock, func(time.Duration)) {
 	t.Helper()
 	dir := t.TempDir()
 	now := begin
-	c := &clock{dir: filepath.Join(dir, "state"), cgroup: filepath.Join(dir, "cg"), home: filepath.Join(dir, "home"), now: func() time.Time { return now }}
+	c := &clock{dir: filepath.Join(dir, "state"), cgroup: filepath.Join(dir, "cg"), home: filepath.Join(dir, "home"), turns: filepath.Join(dir, "turn.json"), now: func() time.Time { return now }}
 	write := func(name, body string) {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -58,23 +61,86 @@ func (c *clock) ask(t *testing.T, harness, in string) string {
 	return out.String()
 }
 
+// RULES.md, round.json and the turns must agree.
 func TestSchedule(t *testing.T) {
-	var round struct{ Hours int }
-	if b, err := os.ReadFile("../round.json"); err != nil || json.Unmarshal(b, &round) != nil || time.Duration(round.Hours)*time.Hour != total() {
-		t.Errorf("round.json allows %d h, the phases add up to %s", round.Hours, total())
+	var file struct{ Hours int }
+	if b, err := os.ReadFile("../round.json"); err != nil || json.Unmarshal(b, &file) != nil || time.Duration(file.Hours)*time.Hour != round.Budget {
+		t.Errorf("round.json allows %d h, the budget is %s", file.Hours, round.Budget)
 	}
-	if total() != 4*time.Hour {
-		t.Fatalf("phases add up to %s, the cap is 4h", total())
+	rules, err := os.ReadFile("../RULES.md")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, x := range []struct {
-		gone time.Duration
-		i    int
-		left time.Duration
-	}{{0, 0, 30 * time.Minute}, {30*time.Minute - 1, 0, 1}, {30 * time.Minute, 1, 90 * time.Minute}, {2 * time.Hour, 2, 30 * time.Minute},
-		{150 * time.Minute, 3, 90 * time.Minute}, {4*time.Hour - 1, 3, 1}, {4 * time.Hour, 4, 0}} {
-		if i, left := phase(x.gone); i != x.i || left != x.left {
-			t.Errorf("after %s: phase %d with %s left, want %d with %s", x.gone, i, left, x.i, x.left)
+	for i, x := range round.Turns {
+		row := fmt.Sprintf("| %d | %s | %d:%02d |", i+1, x.Name, int(x.At.Hours()), int(x.At.Minutes())%60)
+		if x.Judged {
+			row = fmt.Sprintf("| %d | %s | when the judges are done |", i+1, x.Name)
+		} else if x.At == 0 && i > 0 {
+			row = fmt.Sprintf("| %d | %s | right after |", i+1, x.Name)
 		}
+		if !strings.Contains(string(rules), row) {
+			t.Errorf("RULES.md has no row %q", row)
+		}
+	}
+}
+
+// sent is what the sandbox writes when the launcher sends a turn.
+func (c *clock) sent(t *testing.T, turn int, since, free time.Duration) {
+	t.Helper()
+	b, _ := json.Marshal(round.Now{Turn: turn, Since: begin.Add(since), Free: free, Max: round.Turns[turn-1].Max})
+	put(t, c.turns, string(b))
+}
+
+func TestTurnsAndBudget(t *testing.T) {
+	c, at := fixture(t)
+	const m = time.Minute
+	for _, x := range []struct {
+		turn        int
+		since, free time.Duration
+		after       time.Duration
+		want        string
+	}{
+		{1, 0, 0, 5 * m, "Plan, next turn in 25m. Budget: 5m used, 3h55m left."},
+		{1, 0, 0, 31 * m, "Plan, next turn is due when you stop. Budget: 31m used, 3h29m left."},
+		{2, 40 * m, 10 * m, 45 * m, "Build, next turn in 1h45m. Budget: 35m used, 3h25m left."},
+		{2, 40 * m, 10 * m, 155 * m, "Build, next turn is due when you stop. Budget: 2h25m used, 1h35m left."},
+		{3, 160 * m, 15 * m, 180 * m, "Debug and fix, 1h10m left of this turn. Budget: 2h45m used, 1h15m left."},
+		{3, 160 * m, 45 * m, 250 * m, "Debug and fix, this turn is over. Budget: 3h25m used, 35m left."},
+		{4, 280 * m, 75 * m, 290 * m, "Build, one more turn follows. Budget: 3h35m used, 25m left."},
+		{5, 295 * m, 75 * m, 300 * m, "Debug and fix, 1h25m left of this turn. Budget: 3h45m used, 15m left."},
+		{5, 295 * m, 75 * m, 315 * m, "The budget of 4h00m is used up."},
+	} {
+		at(x.after)
+		if x.turn > 1 {
+			c.sent(t, x.turn, x.since, x.free)
+		}
+		if s := text(t, c.ask(t, "claude", turn)); !strings.Contains(s, x.want) {
+			t.Errorf("turn %d after %s: %s", x.turn, x.after, s)
+		}
+	}
+}
+
+// After 90 minutes of debugging only a commit works, until the next turn.
+func TestATurnEnds(t *testing.T) {
+	c, at := fixture(t)
+	run := func(cmd string) string {
+		return c.ask(t, "claude", fmt.Sprintf(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":%q}}`, cmd))
+	}
+	c.sent(t, 3, 150*time.Minute, 60*time.Minute)
+	at(239 * time.Minute)
+	if s := run("make test"); s != "" {
+		t.Error("blocked early:", s)
+	}
+	at(240 * time.Minute)
+	for cmd, ok := range map[string]bool{"make test": false, "git add -A": true, `git commit -qm "Last fixes"`: true, "git commit -am x; make test": false, "git commit -m $(make)": false, "": false} {
+		if s := run(cmd); (s == "") != ok {
+			t.Errorf("%q: %s", cmd, s)
+		}
+	}
+	c.sent(t, 4, 260*time.Minute, 80*time.Minute)
+	at(261 * time.Minute)
+	if s := run("make test"); s != "" {
+		t.Error("blocked in the next turn:", s)
 	}
 }
 
@@ -113,7 +179,7 @@ func TestFullLine(t *testing.T) {
 	put(t, filepath.Join(c.home, ".claude/projects/p/a/subagents/b.jsonl"), `{"type":"assistant","requestId":"r","message":{"id":"m","model":"claude-haiku-5-5","usage":{"input_tokens":30000,"output_tokens":4000}}}`+"\n")
 	c.saveApp(app{Memory: 50 << 20, CPU: 3, Seconds: 2, Exit: 1})
 	at(s.CPUAt.Sub(begin) + 5*time.Minute)
-	want := "Time: 12:05 pm PST. Planning: 24m left. Run: 5m used, 3h54m left. " +
+	want := "Time: 12:05 pm PST. Plan, next turn in 24m. Budget: 5m used, 3h54m left. " +
 		"Tokens: 130k in (76% cached), 6k out, 25% by helpers. Cost at API rates: $0.07. " +
 		"Container: 1.5 of 3 cores since the last reading, 768 MiB of 4 GiB, peak 2 GiB. " +
 		"App, last run: peak 50 MiB, 1.5 cores on average, 2.0s, exit 1. " +
@@ -190,17 +256,16 @@ func TestRunningAppIncludesItsChildren(t *testing.T) {
 	}
 }
 
-func TestPhaseChangeIsAnnouncedOnce(t *testing.T) {
+// The full line comes at once when a turn is due, and then not again.
+func TestADueTurnIsAnnounced(t *testing.T) {
 	c, at := fixture(t)
 	at(29 * time.Minute)
 	c.ask(t, "claude", turn)
-	at(31 * time.Minute)
-	if s := c.ask(t, "claude", turn); !strings.Contains(s, "Planning time has ended. Implementation starts now.") {
-		t.Error("no announcement:", s)
-	}
-	at(32 * time.Minute)
-	if s := c.ask(t, "claude", turn); strings.Contains(s, "has ended") {
-		t.Error("announced twice:", s)
+	for i, want := range []bool{true, false} {
+		at(31*time.Minute + time.Duration(i)*time.Minute)
+		if s := c.ask(t, "claude", turn); !strings.Contains(s, "is due") || strings.Contains(s, "Codebase:") != want {
+			t.Errorf("minute %d: %s", 31+i, s)
+		}
 	}
 }
 
@@ -288,6 +353,14 @@ func TestConfig(t *testing.T) {
 		b, err := config(h, "/opt/ahbs/clock")
 		if err != nil || json.Valid(b) != (h != "codex") || !strings.Contains(string(b), event) || !strings.Contains(string(b), "/opt/ahbs/clock hook "+h) {
 			t.Error(h, err, string(b))
+		}
+	}
+	for h, form := range map[string]string{"claude": `"serverName": "%s"`, "codex": "[mcp_servers.%s]\nidentity"} {
+		b, _ := config(h, "x")
+		for _, s := range round.MCP {
+			if !strings.Contains(string(b), fmt.Sprintf(form, s.Name)) {
+				t.Errorf("%s may not use %s:\n%s", h, s.Name, b)
+			}
 		}
 	}
 	if _, err := config("cursor", "x"); err == nil {

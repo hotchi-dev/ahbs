@@ -6,8 +6,8 @@
   "memory_gib": 8,
   "disk_gib": 64,
   "programs": [
-    {"id": "route", "languages": ["typescript", "rust", "python"]},
-    {"id": "infra", "languages": ["go", "python", "rust"], "kvm": true}
+    {"id": "route", "languages": ["typescript", "rust", "python"], "cpus": 6, "memory_gib": 6, "gpu_gib": 3},
+    {"id": "infra", "languages": ["go", "python", "rust"], "cpus": 7, "memory_gib": 10, "kvm": true}
   ],
   "models": [
     {"id": "gpt-6.3-astra", "short": "astra", "provider": "codex", "option": "reasoningEffort", "effort": "high"},

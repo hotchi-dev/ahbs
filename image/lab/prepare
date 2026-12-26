@@ -1,0 +1,109 @@
+#!/bin/sh
+# Runs once inside a distribution's cloud image, with internet, and makes it a
+# machine of the lab: git, a user called dev, labd, the supplied agent, the tool
+# releases, a fixed address and nothing that waits for a network or changes the
+# clock.
+set -eux
+name=$1 ip=$2 here=$3
+export DEBIAN_FRONTEND=noninteractive
+
+case $name in
+centos) dnf -y install git-core tar gzip ;;
+alpine) apk add -q bash curl git ;;
+ubuntu) apt-get -q update && apt-get -qy install --no-install-recommends bash ca-certificates curl git iputils-ping ;;
+arch) pacman -Syu --noconfirm --noprogressbar git ;;
+esac
+
+id dev 2>/dev/null || useradd -m -s /bin/bash dev 2>/dev/null || adduser -D -s /bin/bash dev
+install -m 755 "$here/labd" "$here/agent" /usr/local/bin/
+ln -sf agent /usr/local/bin/cloud
+mkdir -p /srv/releases && cp -r "$here"/releases/. /srv/releases/ && chmod -R a+rX /srv/releases
+
+echo "$name" > /etc/hostname
+cat > /etc/hosts <<H
+127.0.0.1 localhost
+::1 localhost
+10.77.0.11 centos
+10.77.0.12 alpine
+10.77.0.13 ubuntu
+10.77.0.14 arch
+10.77.0.15 cloud
+H
+rm -f /etc/resolv.conf
+echo "# the lab has no name server" > /etc/resolv.conf
+
+case $name in
+centos)
+  rm -f /etc/NetworkManager/system-connections/* /etc/sysconfig/network-scripts/ifcfg-*
+  f=/etc/NetworkManager/system-connections/lab.nmconnection
+  printf '[connection]\nid=lab\ntype=ethernet\n[ipv4]\nmethod=manual\naddress1=%s/24\n[ipv6]\nmethod=disabled\n' "$ip" > $f
+  chmod 600 $f ;;
+alpine)
+  printf 'auto lo\niface lo inet loopback\nauto eth0\niface eth0 inet static\n  address %s/24\n' "$ip" > /etc/network/interfaces ;;
+*)
+  rm -f /etc/netplan/* /etc/systemd/network/*
+  mkdir -p /etc/systemd/network
+  printf '[Match]\nType=ether\n[Network]\nAddress=%s/24\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n' "$ip" > /etc/systemd/network/lab.network
+  systemctl enable systemd-networkd ;;
+esac
+
+touch /etc/cloud/cloud-init.disabled
+if command -v systemctl >/dev/null; then
+  cat > /etc/systemd/system/labd.service <<'U'
+[Unit]
+Description=Way in for the lab, not part of the task
+DefaultDependencies=no
+After=local-fs.target
+[Service]
+ExecStart=/usr/local/bin/labd
+Restart=always
+RestartSec=1
+OOMScoreAdjust=-900
+[Install]
+WantedBy=sysinit.target
+U
+  systemctl enable labd
+  for u in chronyd systemd-timesyncd systemd-time-wait-sync systemd-networkd-wait-online NetworkManager-wait-online apt-daily.timer apt-daily-upgrade.timer \
+    unattended-upgrades motd-news.timer dnf-makecache.timer pacman-init reflector-init reflector.timer kdump man-db.timer fstrim.timer; do
+    systemctl disable "$u" 2>/dev/null || true
+    systemctl mask "$u" 2>/dev/null || true
+  done
+else
+  cat > /etc/init.d/labd <<'U'
+#!/sbin/openrc-run
+description="Way in for the lab, not part of the task"
+supervisor=supervise-daemon
+command=/usr/local/bin/labd
+respawn_delay=1
+respawn_max=0
+depend() { need localmount; after modules; }
+U
+  chmod 755 /etc/init.d/labd
+  echo virtio_console >> /etc/modules
+  rc-update add labd boot
+  for u in chronyd ntpd tiny-cloud-boot tiny-cloud-early tiny-cloud-main tiny-cloud-final cloud-init cloud-init-local cloud-config cloud-final cloud-init-hotplugd; do
+    rc-update -a del "$u" 2>/dev/null || true
+  done
+fi
+command -v restorecon >/dev/null && restorecon -R /usr/local/bin /etc/systemd /etc/NetworkManager /etc/hosts /etc/hostname /etc/resolv.conf /srv
+
+# Do not wait at the boot menu.
+if [ -f /etc/default/grub ]; then
+  rm -f /etc/default/grub.d/*timeout* 
+  sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/; s/^GRUB_TIMEOUT_STYLE=.*/GRUB_TIMEOUT_STYLE=hidden/' /etc/default/grub
+  echo 'GRUB_RECORDFAIL_TIMEOUT=0' >> /etc/default/grub
+  for c in /boot/grub2/grub.cfg /boot/grub/grub.cfg; do
+    if [ -f $c ]; then "$(command -v grub2-mkconfig || command -v grub-mkconfig)" -o $c; fi
+  done
+fi
+if [ -f /boot/extlinux.conf ]; then sed -i 's/^TIMEOUT .*/TIMEOUT 1/' /boot/extlinux.conf; fi
+
+case $name in
+centos) dnf -q clean all ;;
+alpine) rm -rf /var/cache/apk/* ;;
+ubuntu) apt-get clean && rm -rf /var/lib/apt/lists/* ;;
+arch) rm -rf /var/cache/pacman/pkg/* ;;
+esac
+rm -rf /var/lib/cloud /var/log/journal/* /tmp/* /root/.ssh /home/*/.ssh
+sync
+fstrim -a || true

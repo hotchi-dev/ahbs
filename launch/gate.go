@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hotchi-dev/ahbs/internal/round"
@@ -29,6 +30,7 @@ import (
 // model requests, so the sandbox never has one, and only passes the models the
 // session may use. Web traffic may only go to public addresses.
 type gate struct {
+	open    atomic.Int64   // requests to models under way
 	allowed []string       // models
 	deny    []string       // web hosts
 	denyNet []netip.Prefix // web addresses
@@ -218,6 +220,9 @@ func (g *gate) answered(c call) {
 	}
 }
 
+// asked is how many requests to models are under way.
+func (g *gate) asked() int64 { return g.open.Load() }
+
 func (g *gate) lastAnswer() time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -243,6 +248,8 @@ func (c *counter) Write(b []byte) (int, error) {
 func (c *counter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 func (g *gate) model(w http.ResponseWriter, r *http.Request) {
+	g.open.Add(1)
+	defer g.open.Add(-1)
 	c := &counter{ResponseWriter: w, status: http.StatusOK}
 	l := call{At: time.Now().UTC(), Path: short(r.URL.Path)}
 	defer func() {

@@ -19,7 +19,7 @@ import (
 )
 
 // engine puts a stand-in for docker first in PATH. It keeps what is sent to
-// the thread and to files, and answers whether the lead was told.
+// the thread and what the sandbox was asked.
 const engine = `#!/bin/sh
 case "$*" in
 *"ps -a"*) cat "$FAKE/ps" 2>/dev/null; exit 0 ;;
@@ -30,8 +30,9 @@ case "$*" in
 "run -d"*) echo "no room" >&2; exit 1 ;;
 "rm -f"*) echo "$*" >> "$FAKE/removed"; : > "$FAKE/ps" ;;
 *"thread send"*) [ -e "$FAKE/deaf" ] && exit 1; cat >> "$FAKE/sent"; echo >> "$FAKE/sent" ;;
-*"clock told"*) cat "$FAKE/told" ;;
-*feedback.md*) cat > "$FAKE/feedback" ;;
+*"ctl go"*) echo "$*" | sed 's/.*ctl //' >> "$FAKE/ctl"; [ -e "$FAKE/mute" ] && exit 1; echo '{}' ;;
+*" ctl "*) echo "$*" | sed 's/.*ctl //' >> "$FAKE/ctl"; echo '{}' ;;
+*"thread show"*) if [ -e "$FAKE/show" ]; then cat "$FAKE/show"; else echo '{}'; fi ;;
 *) echo "$*" >> "$FAKE/other" ;;
 esac
 `
@@ -46,7 +47,7 @@ type scene struct {
 func stage(t *testing.T) *scene {
 	t.Helper()
 	fake := t.TempDir()
-	for n, b := range map[string]string{"docker": engine, "told": "no"} {
+	for n, b := range map[string]string{"docker": engine} {
 		if err := os.WriteFile(filepath.Join(fake, n), []byte(b), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +55,7 @@ func stage(t *testing.T) *scene {
 	t.Setenv("FAKE", fake)
 	t.Setenv("PATH", fake+":"+os.Getenv("PATH"))
 	n := round.Node{Name: "n", Sandbox: "container"}
-	s := &session{sandbox: sandbox{host{n, &launcher{results: t.TempDir(), root: "..", owner: "me123456"}}, "s", "tag"}, dir: t.TempDir()}
+	s := &session{sandbox: sandbox{host: host{n, &launcher{results: t.TempDir(), root: "..", owner: "me123456"}}, id: "s", tag: "tag"}, dir: t.TempDir()}
 	s.temp = true
 	s.Slot.Model = round.Model{ID: "m", Provider: "codex", Short: "x"}
 	s.Thread = "thread-1"
@@ -65,7 +66,17 @@ func stage(t *testing.T) *scene {
 			s.unlink()
 		}
 	})
-	return &scene{s, t, fake, boxState{Started: at(-time.Hour), Draft: at(time.Hour), End: at(3 * time.Hour)}}
+	for i, x := range round.Turns {
+		text := fmt.Sprintf("Prompt %d.", i+1)
+		if x.Judged {
+			text += " {{feedback}}"
+		}
+		s.turns = append(s.turns, turn{x, text})
+	}
+	s.grace = round.Grace
+	x := &scene{s, t, fake, boxState{Started: at(-time.Hour)}}
+	x.after(0, 1, true)
+	return x
 }
 
 func (s *scene) step(th thread, quiet int) string {
@@ -83,11 +94,36 @@ func (s *scene) read(name string) string {
 	return string(b)
 }
 
-func (s *scene) draftDone(ago time.Duration) {
-	v := time.Now().Add(-ago)
-	sent := v.Add(-2 * time.Hour)
-	s.st.Draft, s.st.Copied = &v, []string{"draft"}
-	s.Sent, s.st.Started = &sent, &sent
+// after puts the session this long after its start, with so many turns sent. The
+// lead is at work, or has stopped and its time with it.
+func (s *scene) after(d time.Duration, turns int, working bool) {
+	sent, now := time.Now().Add(-d), time.Now()
+	s.Sent, s.Turn, s.st.Started, s.st.Turn, s.st.Work = &sent, turns, &sent, turns, nil
+	if working {
+		s.st.Work = &now
+	}
+}
+
+// asked returns what the sandbox was asked since the last time.
+func (s *scene) asked() string {
+	b := strings.TrimSpace(s.read("ctl"))
+	s.put("ctl", "")
+	return strings.ReplaceAll(b, "\n", " ")
+}
+
+// draft is copied and here.
+func (s *scene) draft() {
+	s.st.Copied = []string{"draft"}
+	if err := os.WriteFile(s.path("draft.tar.gz"), nil, 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// sent is the number of the last prompt that arrived.
+func (s *scene) sent() (n int) {
+	all := strings.Split(strings.TrimSpace(s.read("sent")), "Prompt ")
+	fmt.Sscan(strings.TrimSuffix(all[len(all)-1], "."), &n)
+	return n
 }
 
 func (s *scene) judges(text string) {
@@ -114,62 +150,212 @@ func TestIdle(t *testing.T) {
 	}
 }
 
-// A lead that stops before the draft waits for its feedback.
-func TestWaitsForTheDraft(t *testing.T) {
+// Every turn comes, in order, none early, and only to a lead that has stopped.
+func TestTurnsComeWhenDue(t *testing.T) {
 	s := stage(t)
-	s.judges("early")
-	if d := s.step(settled, 50); d != "" || s.Feedback != "" || s.read("sent") != "" {
-		t.Errorf("done %q, feedback %q, sent %q", d, s.Feedback, s.read("sent"))
+	s.after(29*time.Minute, 1, true)
+	if s.step(working, 0); s.asked() != "" {
+		t.Fatal("disturbed a working lead")
 	}
-}
-
-func TestFeedbackReachesAnIdleLead(t *testing.T) {
-	s := stage(t)
-	s.draftDone(time.Minute)
-	if d := s.step(settled, 9); d != "" {
-		t.Fatalf("ended (%s) while the judges were still reading", d)
+	if s.step(settled, 1); s.asked() != "pause" || s.sent() != 0 {
+		t.Fatal("its time did not stop at once")
 	}
-	s.judges("The import loses chunks.")
-	if d := s.step(settled, 10); d != "" || s.Feedback != "sent" || !strings.Contains(s.read("sent"), "The import loses chunks.") {
-		t.Fatalf("done %q, feedback %q, sent %q", d, s.Feedback, s.read("sent"))
+	s.after(29*time.Minute, 1, false)
+	if d := s.step(settled, 50); d != "" || s.sent() != 0 || s.asked() != "" {
+		t.Fatalf("early: done %q, sent %q", d, s.read("sent"))
 	}
+	s.after(149*time.Minute, 1, true) // planning ran far over: nothing is left out
+	if s.step(working, 0); s.sent() != 0 {
+		t.Fatal("interrupted a working lead")
+	}
+	s.after(149*time.Minute, 1, false)
+	if s.step(settled, 1); s.sent() != 0 {
+		t.Fatal("sent on the first quiet look")
+	}
+	if s.step(settled, 2); s.sent() != 2 || s.Turn != 2 || s.asked() != "turn?n=2&max=0s&grace=2m0s go?n=2" {
+		t.Fatalf("turn %d, sent %q", s.Turn, s.read("sent"))
+	}
+	s.after(149*time.Minute, 2, false)
+	if s.step(settled, 2); s.sent() != 2 {
+		t.Fatal("the third turn came early")
+	}
+	s.after(151*time.Minute, 2, false)
+	if s.step(settled, 2); s.sent() != 3 || s.Turn != 3 || s.asked() != "turn?n=3&max=1h30m0s&grace=2m0s go?n=3" {
+		t.Fatalf("turn %d, sent %q", s.Turn, s.read("sent"))
+	}
+	// Then the draft is copied, and the judges have their time.
+	s.after(4*time.Hour, 3, false)
+	if s.step(settled, 2); s.sent() != 3 || s.asked() != "draft" {
+		t.Fatalf("sent %q", s.read("sent"))
+	}
+	s.st.Copied = []string{"draft"}
+	if s.step(settled, 2); s.sent() != 3 || s.asked() != "" {
+		t.Fatal("did not wait for the draft")
+	}
+	s.draft()
+	if d := s.step(settled, 2); d != "" || s.sent() != 3 {
+		t.Fatalf("did not wait for the judges: %q, sent %q", d, s.read("sent"))
+	}
+	s.judges("The import loses chunks.\n")
+	if s.step(settled, 2); s.sent() != 4 || !strings.HasSuffix(s.read("sent"), "Prompt 4. The judges' feedback on your draft:\n\nThe import loses chunks.\n") || s.Feedback != "sent" {
+		t.Fatalf("feedback %q, sent %q", s.Feedback, s.read("sent"))
+	}
+	s.after(5*time.Hour, 4, false)
+	if d := s.step(settled, 2); d != "" || s.sent() != 5 {
+		t.Fatalf("done %q, sent %q", d, s.read("sent"))
+	}
+	s.after(5*time.Hour, 5, true)
 	if d := s.step(working, 0); d != "" {
-		t.Errorf("ended while it works on the feedback: %s", d)
+		t.Fatalf("ended at work: %q", d)
 	}
+	s.after(5*time.Hour, 5, false)
 	if d := s.step(settled, 2); d != "finished" {
 		t.Errorf("done %q", d)
 	}
-	if n := strings.Count(s.read("sent"), "loses chunks"); n != 1 {
-		t.Errorf("sent %d times", n)
+}
+
+// The judges' time starts with the draft. What they hand in later is not passed
+// on, even if the launcher only looks later. Without a draft nobody waits.
+func TestTheJudgesHaveALimit(t *testing.T) {
+	const late, none = "no feedback in time", "could not get your draft"
+	for name, c := range map[string]struct {
+		shown, handed time.Duration // ago, zero for never
+		waited        time.Duration
+		noDraft       bool
+		want          string // "" to wait
+	}{
+		"still reading":           {round.Judging - time.Minute, 0, 0, false, ""},
+		"never handed in":         {round.Judging + time.Second, 0, 0, false, late},
+		"in time, seen later":     {3 * time.Hour, 150 * time.Minute, 0, false, "Notes."},
+		"too late, seen at once":  {round.Judging + time.Minute, 30 * time.Second, 0, false, late},
+		"the copy takes its time": {0, 0, copying - time.Minute, false, ""},
+		"the copy never comes":    {0, 0, copying + time.Minute, false, none},
+		"the copy failed":         {0, 0, 0, true, none},
+	} {
+		s := stage(t)
+		s.after(9*time.Hour, 3, false)
+		ago := func(d time.Duration) *time.Time { v := time.Now().Add(-d); return &v }
+		s.st.NoDraft = c.noDraft
+		if s.Judging = ago(c.waited); c.shown > 0 {
+			s.draft()
+			s.Judging = ago(c.shown)
+			os.Chtimes(s.path("draft.tar.gz"), *ago(c.shown), *ago(c.shown))
+		}
+		if c.handed > 0 {
+			s.judges("Notes.")
+			os.Chtimes(s.path("feedback.md"), *ago(c.handed), *ago(c.handed))
+		}
+		if s.step(settled, 2); c.want == "" && s.sent() != 0 || !strings.Contains(s.read("sent"), c.want) || (s.Turn == 4) != (c.want != "") {
+			t.Errorf("%s: turn %d, sent %q", name, s.Turn, s.read("sent"))
+		}
 	}
 }
 
-func TestFeedbackReachesABusyLead(t *testing.T) {
+// The sandbox ends a turn at its limit. That is not taken for a provider error,
+// and the next turn comes.
+func TestAfterATurnIsEnded(t *testing.T) {
 	s := stage(t)
-	s.draftDone(time.Minute)
+	s.after(5*time.Hour, 3, false)
+	s.st.Halted = true
+	if s.step(working, 0); s.asked() != "" { // T3 Code started the harness again
+		t.Fatal("the turn was allowed to go on")
+	}
+	s.draft()
 	s.judges("Notes.")
-	if d := s.step(working, 0); d != "" || s.Feedback != "left" || s.read("feedback") != "Notes." || s.read("sent") != "" {
-		t.Fatalf("done %q, feedback %q, file %q, sent %q", d, s.Feedback, s.read("feedback"), s.read("sent"))
-	}
-	os.WriteFile(filepath.Join(s.fake, "told"), []byte("yes"), 0o600) // the clock passed it on
-	if d := s.step(settled, 2); d != "finished" || s.read("sent") != "" {
-		t.Errorf("done %q, sent %q", d, s.read("sent"))
+	if s.step(thread{Status: "failed"}, 2); s.sent() != 4 && !strings.Contains(s.read("sent"), "Notes.") || s.Resumed != 0 || s.Halted != 1 {
+		t.Errorf("resumed %d times, halted %d, sent %q", s.Resumed, s.Halted, s.read("sent"))
 	}
 }
 
-func TestFeedbackIsSentAgainWhenItFails(t *testing.T) {
+// T3 Code can look settled between two parts of the same turn.
+func TestALeadThatWasNotDone(t *testing.T) {
 	s := stage(t)
-	s.draftDone(time.Minute)
+	s.after(time.Hour, 2, false)
+	if s.step(working, 0); s.asked() != "turn?n=2&max=0s&grace=2m0s go?n=2" || s.sent() != 0 {
+		t.Error("its time still stands still")
+	}
+	s.st.Turn = 3 // the next prompt was refused, or so it seemed
+	if s.step(working, 0); s.asked() != "turn?n=3&max=1h30m0s&grace=2m0s go?n=3" || s.sent() != 0 {
+		t.Error("a lead at work stays frozen")
+	}
+}
+
+// Whenever the launcher ends or T3 Code refuses, each prompt arrives once.
+func TestAPromptArrivesOnce(t *testing.T) {
+	s := stage(t)
+	s.after(4*time.Hour, 3, false)
+	s.draft()
 	s.judges("Notes.")
 	deaf := filepath.Join(s.fake, "deaf")
 	os.WriteFile(deaf, nil, 0o600)
 	s.quiet = 5
-	if done, err := s.session.step(context.Background(), s.st, settled); err == nil || done != "" || s.Feedback == "sent" {
-		t.Fatalf("done %q, feedback %q, %v", done, s.Feedback, err)
+	if done, err := s.session.step(context.Background(), s.st, settled); err == nil || done != "" || s.Turn != 3 || s.Feedback != "" || s.asked() != "turn?n=4&max=0s&grace=2m0s pause" {
+		t.Fatalf("done %q, turn %d, feedback %q, %v", done, s.Turn, s.Feedback, err)
 	}
 	os.Remove(deaf)
-	if d := s.step(settled, 6); d != "" || s.Feedback != "sent" || !strings.Contains(s.read("sent"), "Notes.") {
-		t.Errorf("done %q, feedback %q, sent %q", d, s.Feedback, s.read("sent"))
+	s.st.Turn, s.st.Held = 4, true // the sandbox is ahead now
+	if d := s.step(settled, 6); d != "" || s.Turn != 4 || s.Feedback != "sent" || strings.Count(s.read("sent"), "Notes.") != 1 || s.asked() != "turn?n=4&max=0s&grace=2m0s go?n=4" {
+		t.Errorf("done %q, turn %d, feedback %q, sent %q", d, s.Turn, s.Feedback, s.read("sent"))
+	}
+	// The prompt arrived, but the launcher ended before it wrote that down.
+	s.after(5*time.Hour, 4, true)
+	s.st.Turn, s.st.Held = 5, true
+	s.put("show", `{"thread": {"status": "completed"}, "messages": [{"role": "user", "text": "Prompt 4. x"}, {"role": "assistant", "text": "y"}, {"role": "user", "text": "Prompt 5."}]}`)
+	if s.step(settled, 1); s.Turn != 5 || s.sent() == 5 {
+		t.Errorf("turn %d, sent %q", s.Turn, s.read("sent"))
+	}
+	// The sandbox knows that it arrived, and the thread is too long to look.
+	s = stage(t)
+	s.after(5*time.Hour, 3, true)
+	s.st.Turn = 4
+	s.judges("Notes.")
+	if s.step(settled, 1); s.Turn != 4 || s.Feedback != "sent" || s.sent() != 0 || s.asked() != "pause" {
+		t.Errorf("turn %d, feedback %q, sent %q", s.Turn, s.Feedback, s.read("sent"))
+	}
+}
+
+// A lead at work whose prompt nobody has confirmed must not lose its time.
+func TestAnUnconfirmedTurn(t *testing.T) {
+	s := stage(t)
+	s.after(time.Hour, 2, true)
+	s.st.Held = true
+	if s.step(working, 0); s.asked() != "" {
+		t.Error("confirmed, although something else may keep it busy")
+	}
+	s.put("show", `{"thread": {"status": "running"}, "messages": [{"role": "user", "text": "Prompt 2."}]}`)
+	if s.step(working, 0); s.asked() != "turn?n=2&max=0s&grace=2m0s go?n=2" {
+		t.Error("not confirmed")
+	}
+	if s.step(settled, 1); s.asked() != "go?n=2" {
+		t.Error("its work would not have counted")
+	}
+}
+
+// The prompt arrived, but the sandbox did not hear of it.
+func TestAConfirmationThatFails(t *testing.T) {
+	s := stage(t)
+	s.after(time.Hour, 1, false)
+	s.put("mute", "")
+	s.quiet = 2
+	if _, err := s.session.step(context.Background(), s.st, settled); err == nil || s.Turn != 1 || s.sent() != 2 {
+		t.Fatalf("turn %d, sent %q, %v", s.Turn, s.read("sent"), err)
+	}
+	os.Remove(filepath.Join(s.fake, "mute"))
+	s.asked()
+	s.after(time.Hour, 1, true)
+	s.st.Turn, s.st.Held = 2, true
+	s.put("show", `{"thread": {"status": "completed"}, "messages": [{"role": "user", "text": "Prompt 2."}]}`)
+	if s.step(settled, 1); s.Turn != 2 || strings.Count(s.read("sent"), "Prompt 2") != 1 || s.asked() != "turn?n=2&max=0s&grace=2m0s go?n=2" {
+		t.Errorf("turn %d, sent %q", s.Turn, s.read("sent"))
+	}
+}
+
+func TestAfterTheSandboxWasDown(t *testing.T) {
+	s := stage(t)
+	s.after(3*time.Hour, 3, false)
+	s.st.Broken = true
+	if s.step(settled, 2); s.asked() != "turn?n=3&max=1h30m0s&grace=2m0s" || !strings.Contains(s.read("sent"), "Go on where you stopped") || s.Turn != 3 {
+		t.Errorf("turn %d, sent %q", s.Turn, s.read("sent"))
 	}
 }
 
@@ -304,32 +490,6 @@ func TestFolderMark(t *testing.T) {
 	}
 }
 
-func TestLateFeedbackIsNotPassedOn(t *testing.T) {
-	s := stage(t)
-	s.draftDone(feedbackFor + time.Minute)
-	s.judges("Too late.")
-	if d := s.step(working, 0); d != "" || s.Feedback != "too late" || s.read("feedback") != "" {
-		t.Errorf("done %q, feedback %q", d, s.Feedback)
-	}
-	if d := s.step(settled, 2); d != "finished without feedback" || s.read("sent") != "" {
-		t.Errorf("done %q, sent %q", d, s.read("sent"))
-	}
-	// Handed in on time, but the launcher was away.
-	s = stage(t)
-	s.draftDone(feedbackFor + time.Hour)
-	s.judges("In time.")
-	// The clock in the sandbox is an hour slow. That must not matter.
-	for _, p := range []**time.Time{&s.st.Started, &s.st.Draft} {
-		v := (*p).Add(-time.Hour)
-		*p = &v
-	}
-	early := time.Now().Add(-feedbackFor - 50*time.Minute)
-	os.Chtimes(s.path("feedback.md"), early, early)
-	if s.step(settled, 2); s.Feedback != "sent" || !strings.Contains(s.read("sent"), "In time.") {
-		t.Errorf("feedback %q, sent %q", s.Feedback, s.read("sent"))
-	}
-}
-
 func TestCount(t *testing.T) {
 	s := stage(t)
 	at := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
@@ -374,24 +534,6 @@ func TestCount(t *testing.T) {
 	}
 	if v := total(); v.Helpers != 0 || v.Total.Fresh != 4305 {
 		t.Errorf("an edited harness log changed the total: %+v", v)
-	}
-}
-
-func TestWorked(t *testing.T) {
-	s := stage(t)
-	s.l.Hours = 4
-	sent, idle := time.Unix(1000, 0), time.Unix(9999, 0)
-	s.Sent, s.gate.last = &sent, sent.Add(90*time.Second)
-	if w := s.worked(); w != "1m30s" {
-		t.Errorf("still going: %s", w)
-	}
-	s.length = time.Hour // cut off with a command still running
-	if w := s.worked(); w != "1h0m0s" {
-		t.Errorf("cut off: %s", w)
-	}
-	s.Idle = &idle // the lead had stopped long before the session ended
-	if w := s.worked(); w != "1m30s" {
-		t.Errorf("stopped by itself: %s", w)
 	}
 }
 
@@ -467,20 +609,9 @@ func TestAnswersAreCapped(t *testing.T) {
 	}
 }
 
-func TestEndsWithoutFeedback(t *testing.T) {
-	s := stage(t)
-	s.draftDone(feedbackFor + time.Minute)
-	if d := s.step(settled, 1); d != "" {
-		t.Error("ended on the first quiet look")
-	}
-	if d := s.step(settled, 2); d != "finished without feedback" {
-		t.Errorf("done %q", d)
-	}
-}
-
 func TestErrorsAndQuestionsDoNotEndARun(t *testing.T) {
 	s := stage(t)
-	s.draftDone(feedbackFor + time.Hour)
+	s.after(3*time.Hour, 5, true)
 	idle := func(d time.Duration) { v := time.Now().Add(-d); s.Idle = &v }
 	for i, c := range []struct {
 		idle time.Duration
@@ -497,18 +628,6 @@ func TestErrorsAndQuestionsDoNotEndARun(t *testing.T) {
 	s.step(thread{Status: "running", ActiveRunID: new(string), PendingRequestCount: 1}, 0)
 	if !strings.Contains(s.read("sent"), "Decide yourself") {
 		t.Error("a question was left open")
-	}
-}
-
-// Acting on feedback can take less time than one look. It still counts.
-func TestAMessageRestartsTheIdleTime(t *testing.T) {
-	s := stage(t)
-	s.draftDone(time.Minute)
-	s.judges("Notes.")
-	long := time.Now().Add(-time.Hour)
-	s.Idle = &long
-	if s.step(settled, 9); s.Feedback != "sent" || s.Idle != nil || s.quiet != 0 {
-		t.Errorf("feedback %q, idle since %v, quiet %d", s.Feedback, s.Idle, s.quiet)
 	}
 }
 
@@ -567,9 +686,15 @@ func TestWhatContestantsGet(t *testing.T) {
 			return ""
 		}
 		task := "tasks/" + slot.Program.ID
-		about := body("work/project/AGENTS.md")
+		about := body("work/project/START_HERE.md")
 		if !strings.Contains(about, "**"+languages[slot.Language]+"**") || !strings.Contains(about, task+"/README.md") || body("work/project/"+task+"/README.md") == "" || body("work/project/RULES.md") == "" {
 			t.Errorf("%s: the assignment is incomplete:\n%s", slot.ID, about)
+		}
+		if h := m["work/project/AGENTS.md"]; h == nil || body("work/project/AGENTS.md") != "" || body("work/project/CLAUDE.md") != "@AGENTS.md\n" || body("work/project/care/tools.md") == "" {
+			t.Errorf("%s: AGENTS.md must be there and empty, and the care package complete", slot.ID)
+		}
+		if has := l.For(slot.Program, slot.On); !strings.Contains(about, fmt.Sprintf("%d cores, %d GB of memory", has.CPUs, has.MemoryGiB)) || strings.Contains(about, "graphics") != (slot.Program.GPUGiB > 0) {
+			t.Errorf("%s: START_HERE.md has other limits than the sandbox", slot.ID)
 		}
 		var project []string
 		for n, h := range m {
@@ -579,7 +704,7 @@ func TestWhatContestantsGet(t *testing.T) {
 					t.Errorf("%s: %s belongs to %d", slot.ID, n, h.Uid)
 				}
 			}
-			for _, bad := range []string{"skills/ahbs", "round.json", "config", "results", "launch/", ".env"} {
+			for _, bad := range []string{"skills/ahbs", "round.json", "config", "results", "launch/", ".env", "turns/"} {
 				if strings.Contains(strings.TrimPrefix(n, "work/project/"), bad) && strings.HasPrefix(n, "work/") {
 					t.Errorf("%s: %s was handed out", slot.ID, n)
 				}
@@ -588,6 +713,9 @@ func TestWhatContestantsGet(t *testing.T) {
 				if p.ID != slot.Program.ID && strings.Contains(n, "tasks/"+p.ID) {
 					t.Errorf("%s: %s is another task's", slot.ID, n)
 				}
+			}
+			if body := h.PAXRecords["body"]; strings.HasPrefix(n, "work/project/") && !strings.Contains(n, "/skills/") && strings.Contains(body, "{{") {
+				t.Errorf("%s: %s still has a placeholder", slot.ID, n)
 			}
 			if body := h.PAXRecords["body"]; strings.HasPrefix(n, "work/") && strings.Contains(body, slot.Model.ID) && !strings.HasSuffix(n, "RULES.md") {
 				t.Errorf("%s: %s names the model", slot.ID, n)
@@ -619,12 +747,29 @@ func TestWhatContestantsGet(t *testing.T) {
 	}
 }
 
+// The prompts of all turns exist, and the one after the judges has their feedback.
+func TestPrompts(t *testing.T) {
+	ts, err := (&launcher{root: ".."}).prompts(context.Background(), "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, x := range ts {
+		if x.Turn != round.Turns[i] || strings.Contains(x.Text, "{{feedback}}") != x.Judged {
+			t.Errorf("turn %d, %s: %s", i+1, x.Name, x.Text)
+		}
+	}
+	if len(ts) != len(round.Turns) || !strings.Contains(ts[0].Text, "START_HERE.md") {
+		t.Errorf("%d turns", len(ts))
+	}
+}
+
 func TestPod(t *testing.T) {
 	r, err := round.Files("../round.json", "../config.example.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := sandbox{host{round.Node{Name: "server", KubeNode: "server-1", Sandbox: "pod"}, &launcher{Round: r, owner: "abcdefgh"}}, "route-rust-opus-1", "abc"}
+	n := round.Node{Name: "server", KubeNode: "server-1", Sandbox: "pod"}
+	s := sandbox{host: host{n, &launcher{Round: r, owner: "abcdefgh"}}, id: "route-rust-opus-1", tag: "abc", limits: r.For(r.Programs[0], n)}
 	var p struct {
 		Metadata struct{ Name string }
 		Spec     struct {
@@ -641,7 +786,7 @@ func TestPod(t *testing.T) {
 	}
 	c := p.Spec.Containers[0]
 	if p.Metadata.Name != "ahbs-route-rust-opus-1-abcde" || p.Spec.NodeSelector["kubernetes.io/hostname"] != "server-1" || p.Spec.AutomountServiceAccountToken == nil || *p.Spec.AutomountServiceAccountToken ||
-		c.Resources.Limits["cpu"] != "8" || c.Resources.Limits["memory"] != "8Gi" || c.Resources.Limits["ephemeral-storage"] != "64Gi" || c.Image != "localhost/ahbs-sandbox:abc" {
+		c.Resources.Limits["cpu"] != "6" || c.Resources.Limits["memory"] != "6Gi" || c.Resources.Limits["ephemeral-storage"] != "64Gi" || c.Image != "localhost/ahbs-sandbox:abc" {
 		t.Errorf("%+v", p)
 	}
 }

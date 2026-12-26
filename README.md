@@ -8,11 +8,13 @@ spreads the sessions over as many computers as you have.
 |---|---|
 | [`RULES.md`](RULES.md) | the rules every session follows |
 | [`tasks/`](tasks/README.md) | the tasks contestants receive |
+| [`care/`](care/START_HERE.md) | where each contestant starts: the start page, advice, and the prompts of the five turns |
 | [`skills/`](skills/README.md) | the guides contestants may use, and the one that makes the results PDF |
 | [`round.json`](round.json) | this round: tasks, languages, models, limits |
 | [`plan/`](plan/main.go) | turns the round and your nodes into a schedule |
 | [`launch/`](launch/main.go) | runs the sessions and saves what they made |
 | [`image/`](image/Containerfile), [`box/`](box/main.go) | the sandbox, and the program that looks after it from inside |
+| [`lab/`](tasks/infra/LAB.md) | four Linux distributions as micro VMs inside a sandbox, with cables to cut and clocks to move |
 | [`clock/`](clock/main.go) | tells each agent the time, its budget and its resource use on every turn |
 | [`usage/`](usage/usage.go) | counts tokens and prices them at API rates |
 | [`nodes/`](nodes/k3s.yaml) | limits for nodes that are Kubernetes clusters |
@@ -41,6 +43,9 @@ every `*.local.json` and `*.local.yaml` file, `.env` and `results/`.
 | `kubectl`, `kube_node` | for pods: the command that reaches the cluster, and the node's name there |
 | `at_once` | sessions at the same time |
 | `keep_gib` | memory to leave for everything else |
+| `gpu` | `amd`, `nvidia`, or `shared` when the graphics card uses the main memory |
+| `gpu_total_gib` | graphics memory all sessions there may use together |
+| `limits` | `cpus`, `memory_gib`, `disk_gib` and `gpu_gib` for every session there, whatever the task |
 | `disk` | folder on an SSD for the sessions, default wherever the engine keeps its data |
 | `sets` | `task/run` for all languages, or `task/run/language` |
 
@@ -57,6 +62,15 @@ config that leaves out a set or plans one twice. A node without sets is a spare.
 
 - A VM keeps the memory it has touched, so `check` wants its full limit to be
   free. Containers give file cache back, so it wants 5 GiB for each.
+- A computer can be in the list twice, with its own sandbox and sets each time,
+  such as VMs for one task and containers with the graphics card for the other.
+  `check` adds them up.
+- Tasks with `gpu_gib` only go to nodes with a `gpu`. On AMD cards the kernel
+  enforces the limit. What does not fit goes to the main memory. NVIDIA has no
+  such limit, so one session gets the whole card. The sandbox gets the driver from
+  the node, and needs nothing else installed there. A Mac needs `krunkit` from
+  Homebrew. Its card serves programs that use Vulkan, and web pages are drawn in
+  software.
 - Tasks marked `kvm` start micro VMs inside the session. They need a VM with
   nested virtualization. Most rented servers cannot do that.
 
@@ -80,14 +94,17 @@ It picks up its sessions, and their requests wait up to three minutes for it.
 That also goes for sessions that could not be saved: their sandboxes stay until
 they are.
 
-At 2:00 the launcher saves each draft for the judges and says where it is.
+Each session has [five turns and a budget of 4 hours](RULES.md#time). The launcher
+sends them. When the third ends, it saves the draft for the judges, says where it
+is and waits up to 45 minutes for their notes. So a session can take longer than
+its budget: about five hours if the lead uses all of it.
 
 While a wave runs:
 
 | Command | What it does |
 |---|---|
 | `launch open ID` | shows a session's T3 Code in your browser. The contestant could change that page, so only look |
-| `launch feedback ID FILE` | hands over the judges' notes on the draft |
+| `launch feedback ID FILE` | hands over the judges' notes on the draft, which start the fourth turn |
 | `launch finish ID` | ends a session early and saves it |
 
 ### What a sandbox is
@@ -100,9 +117,12 @@ While a wave runs:
 - **No network of its own.** Containers and VMs reach public HTTPS sites through
   the launcher, and nothing private. Pods use the cluster's network, so apply
   [`nodes/k3s.yaml`](nodes/k3s.yaml) first.
+- **The same tools.** Every harness has the same two MCP servers, a browser and
+  library documentation, and no others ([`mcp.go`](internal/round/mcp.go)).
 - **Its own clockwork.** `box` runs as root inside, out of the agent's reach. It
-  records CPU and memory every second and copies the project at 2:00. At 4:00 it
-  ends the agent's processes and copies the project again, launcher or not.
+  records CPU and memory every second and keeps the session's time. Between two
+  turns it freezes what the lead left running. When a debug turn or the budget is
+  over, it ends the agent's processes, launcher or not.
 - **Marked.** Everything the launcher makes on a node has its id, which is in
   `results/owner`, in its name and on it. It deletes only what has that mark.
 - **Not root for the agent.** Packages come from each language's own manager.
@@ -119,7 +139,7 @@ In `results/sessions/ID/`:
 | `run.json` | launcher | what ran where, how long the lead worked, and anything odd |
 | `metered.json` | launcher | tokens and cost, counted from the models' answers. The share of helpers is the harness's |
 | `models.jsonl`, `web.jsonl` | launcher | every request it passed on |
-| `entry.tar.gz`, `draft.tar.gz` | sandbox | the project at the end and at 2:00 |
+| `entry.tar.gz`, `draft.tar.gz` | sandbox | the project at the end and after the third turn |
 | `resources.jsonl` | sandbox, root | CPU and memory every second |
 | `state.json` | sandbox, root | what `box` did and when |
 | `usage.json` | sandbox | the harness's own token count, split into lead and helpers |
@@ -135,10 +155,10 @@ Make the PDF with the [`ahbs`](skills/ahbs/SKILL.md) skill.
 
 ## The clock
 
-> Time: 1:05 pm PST. Implementation: 55m left. Run: 1h05m used, 2h55m left.
+> Time: 1:05 pm PST. Build, next turn in 1h25m. Budget: 1h05m used, 2h55m left.
 
-Every turn starts with that line. Every five minutes, and when a phase changes,
-the lead also sees tokens, cost, container and app use, and code size by
+Every turn starts with that line. Every five minutes, and when a turn
+is due, the lead also sees tokens, cost, container and app use, and code size by
 language. Hook text is read again on every later turn, so the long line is not
 sent each time. To use the clock elsewhere, write `clock config HARNESS` to:
 
@@ -150,17 +170,15 @@ sent each time. To use the clock elsewhere, write `clock config HARNESS` to:
 
 ## Status
 
-- Tested with real models: a two-minute rehearsal of each lead in T3 Code, from
-  the prompt over the draft, the judges' feedback and the clock to the saved
-  entry, with one subagent each. The launcher's token counts were the same as
-  the harnesses'. Two leads were stopped by a short time limit while they worked.
+- Tested with real models: a three-minute rehearsal of each lead in T3 Code, from
+  the prompt over the draft, the judges' feedback, both MCP servers, a turn that is
+  stopped at its limit and one after that, to the saved entry, with one subagent
+  each.
 - Tested without a model: `launch check` on VMs under Linux, on containers with
-  Podman, and on Colima VMs on an Apple silicon Mac. With `-full`, ten VMs and
-  four containers at once.
+  an AMD and an NVIDIA card, and on Colima VMs on an Apple silicon Mac. In the VMs
+  it starts the lab, cuts links, moves a clock, kills a machine and rents one.
 - Tested by killing the launcher during a session: the restarted one went on.
 - Not tested yet: pods, and sessions of full length.
-- Not built yet: `lab`, the command that runs the four distributions of the
-  infrastructure task. `launch run` refuses that task until it exists.
 - The scripts that run judges and hidden checks are not here. The PDF skill
   says which tables it needs from them. Hidden checks stay unpublished, or they
   would stop being hidden.

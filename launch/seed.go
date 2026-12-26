@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,9 +26,10 @@ const (
 )
 
 type seed struct {
-	buf bytes.Buffer
-	tw  *tar.Writer
-	err error
+	buf  bytes.Buffer
+	tw   *tar.Writer
+	err  error
+	fill *strings.Replacer // for Markdown the agent gets
 }
 
 func newSeed() *seed { s := &seed{}; s.tw = tar.NewWriter(&s.buf); return s }
@@ -86,6 +88,9 @@ func (s *seed) archive(ctx context.Context, repo, ref, prefix string, id int, pa
 			s.err = err
 			return
 		}
+		if s.fill != nil && id == agentID && strings.HasSuffix(h.Name, ".md") {
+			b = []byte(s.fill.Replace(string(b)))
+		}
 		s.add(tar.Header{Name: path.Join(prefix, h.Name) + map[bool]string{true: "/"}[h.Typeflag == tar.TypeDir], Linkname: h.Linkname,
 			Mode: h.Mode &^ 0o022, Typeflag: h.Typeflag, Uid: id, Gid: id}, b)
 	}
@@ -98,30 +103,33 @@ func (s *seed) bytes() ([]byte, error) {
 
 var languages = map[string]string{"typescript": "TypeScript", "rust": "Rust", "python": "Python", "go": "Go"}
 
-const assignment = `# Your assignment
+// prompts reads the turns as they were when the session was planned.
+func (l *launcher) prompts(ctx context.Context, commit string) (out []turn, err error) {
+	for i, t := range round.Turns {
+		b, err := exec.CommandContext(ctx, "git", "-C", l.root, "show", commit+":care/turns/"+t.File(i+1)).Output()
+		if err != nil {
+			return nil, fmt.Errorf("the prompt of turn %d, %s, is not in %s: %w", i+1, t.Name, commit, err)
+		}
+		out = append(out, turn{t, string(b)})
+	}
+	return out, nil
+}
 
-Build [%[1]s](%[2]s) in **%[3]s**, in this repository. [RULES.md](RULES.md) has
-the rules, the time limit and what is judged. You lead the work, alone or with
-your own subagents.
-
-- Nobody can answer questions during the run. Decide, and write down what you
-  assumed.
-- Add your program next to these files. Leave RULES.md, tasks/ and skills/ as
-  they are. The guides in skills/ are there to help.
-- Commit as you go. What is in this folder at the time limit is your entry.
-- Write a ./run script that starts the program with
-  ` + "`/opt/ahbs/clock app -- COMMAND`" + `, which measures its memory and CPU.
-- A line with the time and your budget appears on every turn. After the first
-  2 hours your draft is copied, and the judges' feedback follows. Until then
-  keep going, and use the rest of the time to act on it.
-- You are not root. /opt/ahbs/versions.txt lists the installed tools. Package
-  managers and downloads work over HTTPS. Nothing else on the network does.
-%[4]s
-End with a short report, before the time is up: what works, how you checked it
-and what is missing.
-`
-
-const prompt = "Read AGENTS.md and complete the assignment."
+// fill puts what differs between sessions into the texts they get.
+func (l *launcher) fill(slot round.Slot) *strings.Replacer {
+	has := l.For(slot.Program, slot.On)
+	gpu, templates := "", ""
+	if has.GPUGiB > 0 {
+		gpu = fmt.Sprintf(", %d GB of graphics memory", has.GPUGiB)
+	} else if slot.Program.GPUGiB > 0 {
+		gpu = " (graphics use the same memory)"
+	}
+	if len(l.Launch.Templates) > 0 {
+		templates = "\n- Use the organiser's own templates in `/opt/ahbs/templates`. They are private, so do\n  not publish them."
+	}
+	return strings.NewReplacer("{{task}}", slot.Program.ID, "{{language}}", languages[slot.Language], "{{templates}}", templates,
+		"{{cpus}}", strconv.Itoa(has.CPUs), "{{memory}}", strconv.Itoa(has.MemoryGiB), "{{gpu}}", gpu)
+}
 
 // projectSeed is what a contestant starts from. Only the language and the task
 // differ between sessions.
@@ -140,13 +148,12 @@ func (l *launcher) projectSeed(ctx context.Context, s *seed, slot round.Slot) {
 	task := "tasks/" + slot.Program.ID
 	s.dir("work/", agentID)
 	s.dir(project, agentID)
-	s.archive(ctx, l.root, "HEAD", project, agentID, append(guides, "RULES.md", task)...)
-	note := ""
-	if len(l.Launch.Templates) > 0 {
-		note = "- The organiser's own templates are in /opt/ahbs/templates. Use what helps.\n  They are private, so do not publish them.\n"
-	}
-	text := fmt.Sprintf(assignment, "the "+slot.Program.ID+" task", task+"/README.md", languages[slot.Language], note)
-	s.file(project+"AGENTS.md", 0o644, []byte(text))
+	s.fill = l.fill(slot)
+	s.archive(ctx, l.root, "HEAD", project, agentID, append(guides, "RULES.md", task, "care", ":(exclude)care/turns", ":(exclude)care/START_HERE.md")...)
+	start, err := exec.CommandContext(ctx, "git", "-C", l.root, "show", "HEAD:care/START_HERE.md").Output()
+	s.err = errors.Join(s.err, err)
+	s.file(project+"START_HERE.md", 0o644, []byte(s.fill.Replace(string(start))))
+	s.file(project+"AGENTS.md", 0o644, nil) // the contestant's own
 	s.file(project+"CLAUDE.md", 0o644, []byte("@AGENTS.md\n"))
 	for _, d := range []string{".claude", ".agents"} {
 		s.dir(project+d+"/", agentID)
@@ -235,17 +242,26 @@ trust_level = "trusted"
 		s.err = errors.Join(s.err, fmt.Errorf("no profile for provider %q", m.Provider))
 	}
 	providers[m.Provider] = on
+	servers := o{}
+	for _, x := range round.MCP {
+		way := o{"type": "stdio", "command": x.Command, "args": x.Args, "env": []o{}}
+		if x.URL != "" {
+			way = o{"type": "http", "url": x.URL, "headers": []o{}}
+		}
+		servers[x.Name] = o{"enabled": true, "transport": way}
+	}
 	s.file(agentHome+".t3/userdata/settings.json", 0o600, js(o{
 		"deviceOnboardingCompleted": true, "promptSuggestionsEnabled": false, "enableProviderUpdateChecks": false, "autoResumeLimitedThreads": true,
+		"mcpServers": servers, "disabledAgentMcpServers": []string{"t3-code"}, "agentFeedback": o{"mode": "off"},
 		"defaultRuntimeMode": "full-access", "defaultThreadEnvMode": "local", "providerInstances": providers,
 		"defaultModelSelection": o{"instanceId": m.Provider, "model": m.ID, "options": []o{{"id": m.Option, "value": m.Effort}}},
 	}))
 }
 
-// commit makes the assignment the first commit of the entry.
+// commit makes what the contestant got the first commit of the entry.
 const commit = `set -e
 cd /work/project
 git init -q
 git add -A
-git commit -qm "The assignment"
+git commit -qm "The task"
 `

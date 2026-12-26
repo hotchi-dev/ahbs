@@ -1,7 +1,7 @@
 # Rules
 
 The tools read tasks, languages, models and limits from
-[`round.json`](round.json) and the phases from [`clock/main.go`](clock/main.go).
+[`round.json`](round.json) and the turns from [`turns.go`](internal/round/turns.go).
 Change a number there and here together.
 
 ## The round
@@ -11,18 +11,31 @@ Change a number there and here together.
 - The leads are GPT-6.3 Astra, Claude Opus 5.6, Claude Sonnet 5.6 and Gemini 4
   Neon, all at high effort.
 - [Route simulator](tasks/route/README.md) in TypeScript, Rust and Python.
-- [Environment sync](tasks/infra/README.md) in Go, Python and Rust.
+- [Sessions that survive their machine](tasks/infra/README.md) in Go, Python and
+  Rust.
 
 ## A session
 
 - One session is one T3 Code thread in one sandbox. The lead starts from an
   empty project with the task in it.
-- Every sandbox has 8 cores, 8 GB of memory and 64 GB on an SSD. Helpers,
-  builds, tests and anything the project starts share that.
+- Every sandbox has 64 GB on an SSD and the limits below. Helpers, builds, tests
+  and anything the project starts share them.
+
+  | Task | Cores | Memory | Graphics memory |
+  |---|---|---|---|
+  | Route simulator | 6 | 6 GB | 3 GB |
+  | Sessions that survive | 7 | 10 GB | none |
+
+- Some computers cannot enforce the graphics memory. A session is alone on the
+  card there, and the limit still counts.
+- A computer whose graphics card shares the main memory may give the same total
+  in another split. `plan` prints it. A set is always built on one computer.
 - The assigned language is fixed. The task says what else may be used.
 - Public research is allowed. Private repositories, other sessions, earlier
   results and hidden checks are not.
 - The guides in [`skills/`](skills/README.md) are available to everyone.
+- Every session has the same MCP servers, a browser and library documentation, and
+  no others. T3 Code's own tools are switched off.
 - The organiser may add private templates. Every session of the round gets the
   same ones.
 - Nobody answers questions during a run. If a provider error stops the lead, it
@@ -41,35 +54,54 @@ what they do and at which reasoning level. It may not use another provider.
 
 ## Time
 
-| Phase | Length |
-|---|---|
-| Planning | 30 min |
-| Implementation | 90 min |
-| First-draft testing, with feedback from the judges | 30 min |
-| Fixes | 90 min |
+A session gets five turns, each with its own prompt:
 
-The limit is 4 hours, helpers included. The lead budgets it. The clock keeps
-running during provider limits and mistakes. At 4 hours everything in the
-sandbox ends, and what is in the project then is the entry. Write the report
-before. Finishing early is fine.
+| | Turn | Comes at | For |
+|---|---|---|---|
+| 1 | Plan | 0:00 | research, trying out the hard parts, a plan |
+| 2 | Build | 0:30 | a first draft that works |
+| 3 | Debug and fix | 2:30 | finding out what does not work, for 90 minutes at most |
+| 4 | Build | when the judges are done | acting on their feedback |
+| 5 | Debug and fix | right after | the last checks, for 90 minutes at most |
+
+- **The budget is 4 hours of work,** helpers included. The time between the end
+  of a turn and the next one is not counted. Time saved in one turn can be used
+  in a later one. The last two turns live from what was saved.
+- **A turn may run over** the time of the next one. That uses up budget. The next
+  turn comes as soon as the lead stops, and it always comes. Turns cannot be
+  skipped or brought forward.
+- **Between turns everything stands still.** What a lead left running is frozen
+  when its turn ends and goes on with the next. Finish or wait for helpers and
+  tests before ending a turn. Noticing the end takes a few seconds, which count.
+- **Debugging is stopped after 90 minutes.** From then on every tool but a commit
+  is refused, and two minutes later everything that still runs is ended.
+- A provider error, or a wait for one, counts as work.
+- **When the budget is used up, everything in the sandbox ends,** in whatever turn
+  that is. What is in the project then is the entry. Write the report before.
+- Nobody has to use all 4 hours. Finishing early earns credit.
 
 An entry is copied without folders that a build restores, such as `target` and
 `node_modules`. Packed, it may have 4 GB. If it is larger, files over 20 MB are
 left out.
 
-The draft is copied at 2:00. Judges read that copy, and every session gets
-feedback in the same form by 2:30. Judges say what is wrong or missing, not how
-to fix it. Later notes are not passed on. A lead that stops before 2:00 gets its
-feedback all the same. A run ends when the lead stops after its feedback. If
-none came by 2:30, it ends the next time the lead stops.
+The draft is copied when the third turn ends, whatever its state. Judges try the
+core functions of that copy and have 45 minutes for it. Every session gets their
+feedback in the same form with its fourth turn. Judges say what is wrong or
+missing, not how to fix it. If none came in time, or the draft was too large to
+copy, the session goes on without.
 
 ## Judging
 
-1. **Hidden checks** run the entry on inputs it has not seen.
-2. **Measurements:** time from the prompt to the last answer of a model, or to
-   the limit if the lead was still at work. Tokens, cost at API rates, container
-   and app memory, CPU. Finished apps are timed again one at a time, with all 8
-   cores, on the same computer.
+It has to work. An entry is judged by whether it does what its task is for, core
+functions first. Extras count only when the core works, and never make up for a
+part of it that fails. Between entries that are equally good, the one that used
+less of its budget is ahead.
+
+1. **Hidden checks** run the entry on inputs it has not seen. For the route
+   simulator, a real bot drives it through the Java interface.
+2. **Measurements:** the time worked, which is what was used of the budget. Tokens, cost at API rates, container
+   and app memory, CPU. Finished apps are timed again one at a time, on the
+   same computer.
 3. **Ratings** from 0 to 100 by several AI judges. They read the code and logs
    and do not know which model wrote them.
 

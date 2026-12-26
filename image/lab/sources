@@ -1,0 +1,14 @@
+# What the machines of the lab are made from: name, address, checksum, URL.
+machine centos 10.77.0.11 sha256:c98bf5b4ebad99dda83a07d184102ee9f16aa051c9ffb7eb4cc2347b2e1b1e8b https://cloud.centos.org/centos/10-stream/x86_64/images/CentOS-Stream-GenericCloud-x86_64-10-20260728.1.x86_64.qcow2
+machine alpine 10.77.0.12 sha512:4d63904efaf98fa2ac46b15a5ba5260e961e8638c328705ff410aa7246211d4c68c91b736d2a442b562cf3521ea7428b107a08d97b7de60db2610db8fd5bf641 https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/cloud/alpine-3.25.1-x86_64-cloudinit-r0.qcow2
+machine ubuntu 10.77.0.13 sha256:6276f470cea9c21de7398fddc0bc4fece670cded8b054792a797e5f80586fd2b https://cloud-images.ubuntu.com/minimal/releases/resolute/release-20261215/ubuntu-26.04-minimal-cloudimg-amd64.img
+machine arch 10.77.0.14 sha256:3de1de012f79d1a1f7b06be245563f37074f02502361016419e3dcb35e64cb29 https://geo.mirror.pkgbuild.com/images/v20261215.640028/Arch-Linux-x86_64-cloudimg-20261215.640028.qcow2
+# Tools a contestant's service may have to install: name, version, checksum, URL.
+tool jq 1.8.2 sha256:b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
+tool jq 1.8.1 sha256:020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64
+tool rg 16.0.0 sha256:54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0 https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz
+tool rg 15.2.0 sha256:33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz
+tool fd 10.5.2 sha256:7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694 https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz
+tool fd 10.5.1 sha256:f6c95edb190c241df6fddc815a5bab4051444993ac5d92ddc6eec0e0dc2342c7 https://github.com/sharkdp/fd/releases/download/v10.5.1/fd-v10.5.1-x86_64-unknown-linux-musl.tar.gz
+tool fzf 0.76.0 sha256:7eb7b8db41cd3d996979cc816e79221613aa841ab895943b4156fca44177d4a5 https://github.com/junegunn/fzf/releases/download/v0.76.0/fzf-0.76.0-linux_amd64.tar.gz
+tool fzf 0.75.0 sha256:0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-linux_amd64.tar.gz

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hotchi-dev/ahbs/internal/round"
 )
 
 // reading is the container's state. Memory excludes file cache the kernel can
@@ -206,11 +208,22 @@ func config(harness, bin string) ([]byte, error) {
 	var v any
 	switch harness {
 	case "claude": // /etc/claude-code/managed-settings.json
-		v = map[string]any{"hooks": map[string]any{"UserPromptSubmit": all, "PostToolBatch": all, "SubagentStart": all, "PreToolUse": all}}
+		var only []any
+		for _, s := range round.MCP {
+			only = append(only, map[string]string{"serverName": s.Name})
+		}
+		v = map[string]any{"allowedMcpServers": only, "hooks": map[string]any{"UserPromptSubmit": all, "PostToolBatch": all, "SubagentStart": all, "PreToolUse": all}}
 	case "codex": // /etc/codex/requirements.toml
 		out := fmt.Sprintf("[hooks]\nmanaged_dir = %q\n", filepath.Dir(bin))
 		for _, e := range []string{"UserPromptSubmit", "PostToolUse", "SubagentStart", "PreToolUse"} {
 			out += fmt.Sprintf("\n[[hooks.%s]]\n[[hooks.%[1]s.hooks]]\ntype = \"command\"\ncommand = %q\ntimeout = 10\n", e, bin+" hook codex")
+		}
+		for _, s := range round.MCP { // no others are started
+			if s.URL != "" {
+				out += fmt.Sprintf("\n[mcp_servers.%s]\nidentity = { url = %q }\n", s.Name, s.URL)
+			} else {
+				out += fmt.Sprintf("\n[mcp_servers.%s]\nidentity = { command = %q }\n", s.Name, s.Command)
+			}
 		}
 		return []byte(out), nil
 	case "antigravity": // hooks.json in the config folder T3 Code gives it

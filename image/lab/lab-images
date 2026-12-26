@@ -1,0 +1,67 @@
+#!/bin/bash
+# Makes the four machines of the lab in /lab from what `sources` lists. Runs in
+# the vmhost image, with KVM and internet. /in has sources, prepare, labd and
+# agent. Downloads stay in /cache.
+set -euo pipefail
+cd /in
+fetch() { # checksum URL FILE
+  local f=/cache/${1#*:}
+  if [ ! -f "$f" ]; then
+    curl -fsSL --retry 3 -o "$f.part.$$" "$2"
+    echo "${1#*:}  $f.part.$$" | "${1%%:*}sum" -c - >/dev/null
+    mv "$f.part.$$" "$f"
+  fi
+  ln -sf "$f" "$3"
+}
+w=$(mktemp -d)
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$w"' EXIT
+
+mkdir -p "$w/releases"
+echo '[' > "$w/index"
+while read -r kind name version sum url; do
+  [ "$kind" = tool ] || continue
+  file=$name-$version$(case $url in *.tar.gz) echo .tar.gz ;; esac)
+  fetch "$sum" "$url" "$w/link"
+  cp -L "$w/link" "$w/releases/$file"
+  printf '  {"tool": "%s", "version": "%s", "file": "%s", "sha256": "%s"},\n' "$name" "$version" "$file" "${sum#*:}" >> "$w/index"
+done < sources
+sed '$ s/,$//' "$w/index" > "$w/releases/index.json"
+echo ']' >> "$w/releases/index.json"
+
+make() { # name address checksum URL
+  local d=$w/$1
+  mkdir "$d"
+  fetch "$3" "$4" "$d/source.qcow2"
+  qemu-img create -q -f qcow2 -F qcow2 -b "$(readlink "$d/source.qcow2")" "$d/disk.qcow2" 16G
+  echo "instance-id: $1" > "$d/meta-data"
+  # A login prompt opens on the first serial port and cuts off who writes there.
+  cat > "$d/user-data" <<U
+#!/bin/sh
+mkdir -p /run/seed
+mount -o ro "\$(blkid -L cidata)" /run/seed
+if sh /run/seed/prepare $1 $2 /run/seed > /dev/ttyS1 2>&1; then echo LAB-READY > /dev/ttyS1; else echo LAB-FAILED > /dev/ttyS1; fi
+sync
+poweroff
+U
+  xorriso -as mkisofs -quiet -V cidata -J -r -o "$d/seed.iso" -graft-points user-data="$d/user-data" meta-data="$d/meta-data" prepare=prepare labd=labd agent=agent releases="$w/releases" 2>/dev/null
+  timeout 900 qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 2048 -nodefaults -display none -serial "file:/lab/$1.console" -serial "file:/lab/$1.log" -no-reboot \
+    -drive "file=$d/disk.qcow2,if=virtio,cache=unsafe,discard=unmap" -drive "file=$d/seed.iso,if=virtio,format=raw,readonly=on" \
+    -netdev user,id=n -device virtio-net-pci,netdev=n -device virtio-rng-pci
+  grep -q LAB-READY "/lab/$1.log" || { echo "$1 failed:"; tail -n 25 "/lab/$1.log"; return 1; }
+  qemu-img convert -q -O qcow2 -c -o compression_type=zstd "$d/disk.qcow2" "/lab/$1.part"
+  mv "/lab/$1.part" "/lab/$1.qcow2"
+  echo "$1 $(du -h "/lab/$1.qcow2" | cut -f1)"
+}
+pids=()
+while read -r kind name address sum url; do
+  [ "$kind" = machine ] || continue
+  make "$name" "$address" "$sum" "$url" &
+  pids+=($!)
+done < sources
+for p in "${pids[@]}"; do wait "$p"; done
+# All in one file, which every session's VM can use as a disk at the same time.
+touch "$w/complete"
+xorriso -as mkisofs -quiet -iso-level 3 -V LAB -r -o /lab/lab.iso.part -graft-points complete="$w/complete" \
+  centos.qcow2=/lab/centos.qcow2 alpine.qcow2=/lab/alpine.qcow2 ubuntu.qcow2=/lab/ubuntu.qcow2 arch.qcow2=/lab/arch.qcow2 2>/dev/null
+rm /lab/*.qcow2
+mv /lab/lab.iso.part /lab/lab.iso

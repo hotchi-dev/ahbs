@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/hotchi-dev/ahbs/internal/pipe"
+	"github.com/hotchi-dev/ahbs/internal/round"
 )
 
 // place points box at folders of the test.
@@ -27,6 +28,7 @@ func place(t *testing.T) *box {
 	t.Helper()
 	d := t.TempDir()
 	runDir, varDir, home, work, cgroup = d+"/run", d+"/var", d+"/home", d+"/work/project", d+"/cgroup"
+	turns = varDir + "/turn.json"
 	for _, p := range []string{runDir, varDir, home, work, cgroup} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			t.Fatal(err)
@@ -208,15 +210,18 @@ func TestDraftAndEntry(t *testing.T) {
 	put(t, work+"/web/node_modules/x/index.js", "big")
 	put(t, work+"/target/debug/app", "big")
 	put(t, work+"/targets.txt", "kept")
-	for _, bad := range []string{"start", "start?draft=2s&end=1s", "start?draft=x&end=1s"} {
+	for _, bad := range []string{"start", "start?budget=-1s", "start?budget=x"} {
 		if w := post(b, bad); w.Code != 400 {
 			t.Errorf("%s: %d", bad, w.Code)
 		}
 	}
-	if w := post(b, "start?draft=700ms&end=2s"); w.Code != 200 {
+	if w := post(b, "draft"); w.Code != 409 {
+		t.Errorf("a draft of nothing: %d", w.Code)
+	}
+	if w := post(b, "start?budget=2s"); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}
-	if w := post(b, "start?draft=1h&end=2h"); w.Code != 409 {
+	if w := post(b, "start?budget=2h"); w.Code != 409 {
 		t.Errorf("a second start: %d", w.Code)
 	}
 	defer clockwork(b)()
@@ -227,7 +232,15 @@ func TestDraftAndEntry(t *testing.T) {
 			}
 		}
 	}
+	if w := post(b, "draft"); w.Code != 409 {
+		t.Errorf("a draft while the lead works: %d", w.Code)
+	}
+	post(b, "pause")
+	post(b, "draft")
+	post(b, "draft")
 	wait("draft")
+	post(b, "turn?n=2")
+	post(b, "go?n=2")
 	put(t, work+"/main.go", "v2")
 	wait("entry")
 	put(t, work+"/main.go", "too late")
@@ -241,7 +254,7 @@ func TestDraftAndEntry(t *testing.T) {
 			t.Errorf("%s was copied", n)
 		}
 	}
-	if s := b.get(); !s.Stopped || s.Ended == nil || s.Ended.Sub(*s.End) > time.Second || len(s.Errors) > 0 || len(s.Copied) != 2 {
+	if s := b.get(); !s.Stopped || s.Ended == nil || s.Used != 2*time.Second || len(s.Errors) > 0 || len(s.Copied) != 2 {
 		t.Errorf("%+v", s)
 	}
 	if w := post(b, "finish"); w.Code != 200 || !b.get().Stopped || len(b.get().Copied) != 2 {
@@ -252,6 +265,235 @@ func TestDraftAndEntry(t *testing.T) {
 	var again State
 	if err := json.Unmarshal(raw, &again); err != nil || again.Started == nil || !again.Stopped {
 		t.Errorf("saved state %s %v", raw, err)
+	}
+}
+
+// The sandbox alone knows how long a lead has worked. Whatever the launcher asks,
+// and however often, only work uses up the budget.
+func TestWorkAndPauses(t *testing.T) {
+	b := place(t)
+	if w := post(b, "turn?n=2"); w.Code != 409 {
+		t.Errorf("before the start: %d", w.Code)
+	}
+	post(b, "start?budget=1h")
+	// ago makes everything that has happened so far older.
+	ago := func(d time.Duration) {
+		b.set(func(s *State) {
+			for _, p := range []**time.Time{&s.Started, &s.Work, &s.Paused} {
+				if *p != nil {
+					v := (*p).Add(-d)
+					*p = &v
+				}
+			}
+			s.Since = s.Since.Add(-d)
+		})
+	}
+	near := func(got, want time.Duration) bool { return got >= want && got < want+2*time.Second }
+	check := func(what string, turn int, working bool, used, free, inTurn time.Duration) {
+		t.Helper()
+		var s State
+		json.Unmarshal(post(b, "status").Body.Bytes(), &s)
+		if s.Turn != turn || (s.Work != nil) != working || !near(s.Used, used) || !near(s.Free, free) || working && !near(time.Since(s.Since), inTurn) {
+			t.Errorf("%s: turn %d for %s, working %t, used %s, free %s", what, s.Turn, time.Since(s.Since), s.Work != nil, s.Used, s.Free)
+		}
+	}
+	const m = time.Minute
+	ago(10 * m)
+	check("at work", 1, true, 10*m, 0, 10*m)
+	post(b, "go?n=1")
+	post(b, "turn?n=1")
+	check("asked to go on, though it works", 1, true, 10*m, 0, 10*m)
+	if w := post(b, "turn?n=2"); w.Code != 409 {
+		t.Errorf("the next turn while the lead works: %d", w.Code)
+	}
+	post(b, "pause")
+	ago(5 * m)
+	post(b, "pause")
+	check("waiting", 1, false, 10*m, 0, 0)
+	post(b, "turn?n=1")
+	check("the same turn goes on", 1, true, 10*m, 5*m, 10*m)
+	ago(2 * m)
+	post(b, "pause")
+	ago(8 * m)
+	post(b, "turn?n=2&max=30m&grace=2m")
+	post(b, "turn?n=2&max=99m")
+	check("the next turn", 2, true, 12*m, 13*m, 0)
+	// Its prompt did not arrive. That time is free, and the turn starts anew.
+	ago(3 * m)
+	post(b, "pause")
+	check("nobody said go", 2, false, 12*m, 13*m, 0)
+	ago(4 * m)
+	post(b, "turn?n=2")
+	check("the turn again", 2, true, 12*m, 20*m, 0)
+	post(b, "go?n=2")
+	for _, bad := range []string{"turn?n=1", "turn?n=4", "turn?n=x", "turn?n=3&max=x"} {
+		if w := post(b, bad); w.Code != 409 {
+			t.Errorf("%s: %d", bad, w.Code)
+		}
+	}
+	var now round.Now
+	raw, _ := os.ReadFile(turns)
+	if json.Unmarshal(raw, &now); now.Turn != 2 || now.Max != 30*m || !near(now.Free, 20*m) {
+		t.Errorf("the clock reads %s", raw)
+	}
+}
+
+// A harness that starts again while the lead waits gets no answers.
+func TestNoModelWhileTheLeadWaits(t *testing.T) {
+	b := place(t)
+	ask := func() int {
+		w := httptest.NewRecorder()
+		ctx, stop := context.WithTimeout(context.Background(), 50*time.Millisecond) // there is no launcher
+		defer stop()
+		b.models().ServeHTTP(w, httptest.NewRequest("POST", "http://x/v1/messages", nil).WithContext(ctx))
+		return w.Code
+	}
+	for _, x := range []struct {
+		do   string
+		want int
+	}{{"status", 503}, {"start?budget=1h", 503}, {"pause", 403}, {"turn?n=2", 503}} {
+		if post(b, x.do); ask() != x.want {
+			t.Errorf("after %s: %d", x.do, ask())
+		}
+	}
+}
+
+// A sandbox that goes down does not lose or gain any time.
+func TestAfterACrash(t *testing.T) {
+	b := place(t)
+	post(b, "start?budget=1h")
+	post(b, "go?n=1")
+	began := time.Now().Add(-40 * time.Minute)
+	b.st.Started, b.st.Work = &began, &began
+	put(t, varDir+"/resources.jsonl", "{}")
+	last := began.Add(10 * time.Minute) // then it was off for half an hour
+	os.Chtimes(varDir+"/resources.jsonl", last, last)
+	b.recover()
+	if s := b.get(); s.Work != nil || !s.Broken || s.Used.Round(time.Second) != 10*time.Minute {
+		t.Fatalf("%+v", s)
+	}
+	// It goes down again before anything else happens.
+	raw, _ := os.ReadFile(varDir + "/state.json")
+	again := &box{up: make(chan struct{})}
+	json.Unmarshal(raw, &again.st)
+	os.Chtimes(varDir+"/resources.jsonl", time.Now(), time.Now())
+	again.recover()
+	if s := again.get(); s.Used.Round(time.Second) != 10*time.Minute || !s.Broken {
+		t.Fatalf("after a second crash: %+v", s)
+	}
+	post(b, "turn?n=1")
+	if s := b.get(); s.Work == nil || s.Broken || s.Free.Round(time.Second) != 30*time.Minute {
+		t.Errorf("%+v", s)
+	}
+}
+
+// A turn whose prompt never came stops by itself.
+func TestATurnOnTrial(t *testing.T) {
+	b := place(t)
+	defer func(d time.Duration) { onTrial = d }(onTrial)
+	onTrial = 300 * time.Millisecond
+	post(b, "start?budget=1h")
+	post(b, "go?n=1")
+	post(b, "pause")
+	was := b.get().Used
+	defer clockwork(b)()
+	post(b, "turn?n=2")
+	time.Sleep(900 * time.Millisecond)
+	if s := b.get(); s.Work != nil || s.Used != was || !s.Held {
+		t.Errorf("%+v", s)
+	}
+	post(b, "turn?n=2")
+	post(b, "go?n=2")
+	time.Sleep(900 * time.Millisecond)
+	if s := b.get(); s.Work == nil || s.Held {
+		t.Errorf("%+v", s)
+	}
+	// With less budget left than the trial takes, the session must not end.
+	post(b, "pause")
+	onTrial = time.Second
+	b.set(func(s *State) { s.Used = s.Budget - 200*time.Millisecond })
+	post(b, "turn?n=3")
+	time.Sleep(1500 * time.Millisecond)
+	if s := b.get(); s.Stopped || s.Work != nil || s.Used != s.Budget-200*time.Millisecond {
+		t.Errorf("a prompt that never came ended the session: %+v", s)
+	}
+}
+
+func TestBelongs(t *testing.T) {
+	for status, want := range map[string]bool{"Name:\tx\nUid:\t10001\t10001\t10001\t10001\n": true, "Uid:\t10001\t0\t0\t0\n": true, "Uid:\t0\t0\t0\t0\nGid:\t10001\n": false, "": false} {
+		if belongs(status, 10001) != want {
+			t.Errorf("%q: want %t", status, want)
+		}
+	}
+}
+
+// Nobody has to be there for a turn or a session to end in time.
+func TestLimitsWithoutALauncher(t *testing.T) {
+	b := place(t)
+	put(t, work+"/a.txt", "x")
+	post(b, "start?budget=2500ms")
+	defer clockwork(b)()
+	post(b, "pause")
+	post(b, "turn?n=2&max=300ms&grace=300ms")
+	post(b, "go?n=2")
+	time.Sleep(400 * time.Millisecond)
+	if s := b.get(); s.Halted || s.Work == nil {
+		t.Errorf("no grace: %+v", s)
+	}
+	time.Sleep(700 * time.Millisecond)
+	s := b.get()
+	if !s.Halted || s.Work != nil || s.Used < 600*time.Millisecond || s.Used > 1100*time.Millisecond {
+		t.Errorf("not halted: %+v", s)
+	}
+	time.Sleep(2500 * time.Millisecond) // far longer than the budget, but free
+	if s := b.get(); s.Stopped {
+		t.Fatal("a waiting session was ended")
+	}
+	post(b, "turn?n=3")
+	post(b, "go?n=3")
+	if s := b.get(); s.Halted || s.Max != 0 {
+		t.Errorf("the limit of the last turn is still there: %+v", s)
+	}
+	time.Sleep(3 * time.Second)
+	if s := b.get(); !s.Stopped || s.Used != 2500*time.Millisecond {
+		t.Errorf("not ended: %+v", s)
+	}
+}
+
+// These are the processes of a real session, with a few that pretend.
+func TestWhatIsT3Code(t *testing.T) {
+	const runtime = "/opt/ahbs/t3-runtime/versions/0.1.17/"
+	all := map[int]process{
+		30: {7, "node"}, 37: {30, "/home/agent/.t3/runtime/versions/0.1.17/t3"}, 50: {37, runtime + "t3"}, 66: {50, runtime + "resource-monitor/linux-x64/t3-resource-monitor"},
+		70: {50, "/usr/local/bin/claude"}, 71: {70, "node"}, 72: {70, "bash"}, 73: {72, runtime + "t3"}, 74: {1, runtime + "t3"}, 75: {50, "npm outdated"},
+	}
+	for pid, want := range map[int]bool{30: true, 37: true, 50: true, 66: true, 70: false, 71: false, 72: false, 73: false, 74: false, 75: false} {
+		if served(all, 30, pid) != want {
+			t.Errorf("%d %+v: want %t", pid, all[pid], want)
+		}
+	}
+	if served(all, 0, 37) {
+		t.Error("without a server nothing is spared")
+	}
+}
+
+// Without a graphics card pages with WebGL must still draw.
+func TestBrowserWithoutACard(t *testing.T) {
+	place(t)
+	raw, err := os.ReadFile("../image/browser.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, card := varDir+"/browser.json", varDir+"/renderD128"
+	put(t, config, string(raw))
+	put(t, card, "")
+	for _, c := range []struct{ cards, want string }{{card, "--use-angle=vulkan"}, {varDir + "/none*", "--use-angle=swiftshader"}, {varDir + "/none*", "--use-angle=swiftshader"}} {
+		if err := browser(c.cards, config); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(config); !json.Valid(b) || !strings.Contains(string(b), c.want) {
+			t.Errorf("%s: %s", c.cards, b)
+		}
 	}
 }
 
@@ -285,19 +527,20 @@ func TestEnvironment(t *testing.T) {
 	}
 }
 
-// A copy that fails is not reported as done, and is tried again.
+// A draft that cannot be copied is not reported as done, but it is over.
 func TestAFailedCopyIsNotDone(t *testing.T) {
 	b := place(t)
 	put(t, work+"/a.txt", "x")
 	put(t, varDir+"/draft.tar.gz.part/in-the-way", "") // the file cannot be created
 	b.draft()
-	if s := b.get(); len(s.Copied) != 0 || len(s.Errors) != 1 {
+	if s := b.get(); len(s.Copied) != 0 || len(s.Errors) != 2 || !s.NoDraft {
 		t.Fatalf("%+v", s)
 	}
-	os.RemoveAll(varDir + "/draft.tar.gz.part")
+	b = place(t)
+	put(t, work+"/a.txt", "x")
 	b.draft()
 	b.draft()
-	if s := b.get(); !slices.Equal(s.Copied, []string{"draft"}) || s.DraftOf == nil || time.Since(*s.DraftOf) > 5*time.Second || names(t, varDir+"/draft.tar.gz")["project/a.txt"] != "x" {
+	if s := b.get(); s.NoDraft || !slices.Equal(s.Copied, []string{"draft"}) || names(t, varDir+"/draft.tar.gz")["project/a.txt"] != "x" {
 		t.Errorf("%+v", s)
 	}
 }
@@ -307,9 +550,13 @@ func TestNothingMovesTheEnd(t *testing.T) {
 	b := place(t)
 	put(t, work+"/a.txt", "x")
 	b.drafts.Lock() // as if it were still being copied
-	if w := post(b, "start?draft=100ms&end=500ms"); w.Code != 200 {
+	post(b, "start?budget=500ms")
+	post(b, "pause")
+	if w := post(b, "draft"); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
+	post(b, "turn?n=2")
+	post(b, "go?n=2")
 	defer clockwork(b)()
 	time.Sleep(1800 * time.Millisecond)
 	if s := b.get(); !slices.Equal(s.Copied, []string{"entry"}) || !s.Stopped {
