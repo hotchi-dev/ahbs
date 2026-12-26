@@ -267,7 +267,7 @@ func Load(dir string) (*Study, error) {
 			return nil, fmt.Errorf("runs.csv: missing column %q", h)
 		}
 	}
-	_, s.HasAppTime = rows[0]["app_s"]
+	s.HasAppTime = slices.ContainsFunc(rows, func(r map[string]string) bool { return strings.TrimSpace(r["app_s"]) != "" })
 	_, s.HasCost = rows[0]["cost_usd"]
 	if s.ByModel() && !s.HasCost {
 		return nil, errors.New("runs.csv: comparing models needs the columns cached_tokens, output_tokens, helper_tokens and cost_usd")
@@ -287,7 +287,7 @@ func Load(dir string) (*Study, error) {
 		}
 		// An entry that does not start has no app to measure.
 		app := func(k string) float64 {
-			if strings.TrimSpace(r[k]) == "" && r["outcome"] != Finished {
+			if strings.TrimSpace(r[k]) == "" {
 				return math.NaN()
 			}
 			return n(k)

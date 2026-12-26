@@ -28,8 +28,12 @@ func (l *launcher) scores(context.Context) error {
 	measured := [][]string{{"cell_id", "check", "name", "value"}}
 	var without []string
 	for _, s := range l.Slots {
-		all, _ := filepath.Glob(filepath.Join(l.dir(s.ID), "judged-*"))
+		all, _ := filepath.Glob(filepath.Join(l.dir(s.ID), "judged-entry-*"))
 		if len(all) == 0 {
+			var r record
+			if b, err := os.ReadFile(filepath.Join(l.dir(s.ID), "run.json")); err == nil && json.Unmarshal(b, &r) == nil && r.Status == "done" {
+				without = append(without, s.ID)
+			}
 			continue
 		}
 		dir := slices.Max(all) // the name ends with the time
@@ -55,8 +59,7 @@ func (l *launcher) scores(context.Context) error {
 		}
 		if len(given) < len(l.Launch.Judges.Models) {
 			without = append(without, s.ID)
-		}
-		if len(given) > 0 {
+		} else if len(given) > 0 {
 			medians = append(medians, []string{cell, strconv.FormatFloat(median(given), 'f', -1, 64), "all_judges", "primary", "raw"})
 		}
 		found, err := readResults(filepath.Join(dir, "entry-checks.jsonl"))
@@ -72,7 +75,7 @@ func (l *launcher) scores(context.Context) error {
 			outcomes = append(outcomes, []string{cell, word, strconv.Itoa(n[0]), strconv.Itoa(n[1]), strconv.Itoa(n[2])})
 		}
 	}
-	entries, err := l.entries()
+	entries, bad, err := l.entries()
 	if err != nil {
 		return err
 	}
@@ -89,18 +92,19 @@ func (l *launcher) scores(context.Context) error {
 	}
 	fmt.Printf("%d entries with scores, %d with checks, in %s\n", len(medians)-1, len(outcomes)-1, l.results)
 	if len(without) > 0 {
-		return fmt.Errorf("a judge is missing for %s", strings.Join(without, ", "))
+		bad = append(bad, fmt.Errorf("no complete judging: %s", strings.Join(without, ", ")))
 	}
-	return nil
+	return errors.Join(bad...)
 }
 
 // entries has one row for each session that is done, and puts its tokens where
 // the PDF skill looks for them. App memory and speed come from the checks of the
-// finished entry. They are empty when it did not get that far.
-func (l *launcher) entries() ([][]string, error) {
-	rows := [][]string{{"project", "model", "effort", "language", "repeat", "machine", "slot", "wall_s", "cpu_s", "peak_MiB", "rss", "app_s", "CodeAdded", "test_share", "observed_input", "oom_kills", "workers"}}
+// finished entry. They are empty when it did not get that far. A session that
+// lacks something is left out and named in bad.
+func (l *launcher) entries() (rows [][]string, bad []error, err error) {
+	rows = [][]string{{"project", "model", "effort", "language", "repeat", "machine", "slot", "wall_s", "cpu_s", "peak_MiB", "rss", "app_s", "CodeAdded", "test_share", "observed_input", "oom_kills", "workers"}}
 	if err := os.MkdirAll(filepath.Join(l.results, "usage"), 0o755); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, s := range l.Slots {
 		dir := l.dir(s.ID)
@@ -118,7 +122,8 @@ func (l *launcher) entries() ([][]string, error) {
 		if err := read("run.json", &r); errors.Is(err, os.ErrNotExist) || err == nil && r.Status != "done" {
 			continue
 		} else if err != nil {
-			return nil, err
+			bad = append(bad, err)
+			continue
 		}
 		var st boxState
 		var used usage.Report
@@ -128,24 +133,26 @@ func (l *launcher) entries() ([][]string, error) {
 			Now   struct{ Lines, Tests int64 }
 		}
 		if err := errors.Join(read("state.json", &st), read("metered.json", &used), read("metered.json", &tokens), read("code.json", &code)); err != nil {
-			return nil, err
+			bad = append(bad, err)
+			continue
 		}
 		b, err := os.ReadFile(filepath.Join(dir, "metered.json"))
 		if err == nil {
 			err = whole.Write(filepath.Join(l.results, "usage", s.ID+".json"), b, 0o644)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err // this folder
 		}
 		cpu, peak, killed, err := traced(filepath.Join(dir, "resources.jsonl"))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", s.ID, err)
+			bad = append(bad, fmt.Errorf("%s: %w", s.ID, err))
+			continue
 		}
 		app := map[string]string{}
-		if all, _ := filepath.Glob(filepath.Join(dir, "judged-*")); len(all) > 0 {
+		if all, _ := filepath.Glob(filepath.Join(dir, "judged-entry-*")); len(all) > 0 {
 			found, err := readResults(filepath.Join(slices.Max(all), "entry-checks.jsonl"))
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			for _, x := range found {
 				for k, v := range x.Measured {
@@ -161,7 +168,7 @@ func (l *launcher) entries() ([][]string, error) {
 		rows = append(rows, []string{r.Task, r.Model, r.Effort, r.Language, strconv.Itoa(r.Repeat), r.Node, s.ID, f(st.Used.Seconds(), 0), f(cpu, 2), f(peak, 2),
 			app["app_mib"], app["app_s"], strconv.FormatInt(max(0, code.Added), 10), f(share, 1), strconv.FormatInt(tokens.Total.Input(), 10), strconv.FormatUint(killed, 10), strconv.Itoa(used.Helpers)})
 	}
-	return rows, nil
+	return rows, bad, nil
 }
 
 // traced reads the CPU seconds, the largest memory in MiB and the killed
@@ -173,17 +180,21 @@ func traced(path string) (cpu, peak float64, killed uint64, err error) {
 		return
 	}
 	defer f.Close()
-	last := 0.0
+	last, kills := 0.0, uint64(0)
 	for in := bufio.NewScanner(f); in.Scan(); {
 		var v struct{ CPUUsec, PeakBytes, OOMKills uint64 }
 		if json.Unmarshal(in.Bytes(), &v) != nil {
 			continue
 		}
 		now := float64(v.CPUUsec) / 1e6
-		if cpu += now - last; now < last { // the counter began again
+		if cpu += now - last; now < last { // the counters began again
 			cpu += last
+			kills = 0
 		}
-		last, peak, killed = now, max(peak, float64(v.PeakBytes)/(1<<20)), max(killed, v.OOMKills)
+		if v.OOMKills > kills {
+			killed += v.OOMKills - kills
+		}
+		last, kills, peak = now, v.OOMKills, max(peak, float64(v.PeakBytes)/(1<<20))
 	}
 	return
 }
@@ -216,7 +227,7 @@ func readResults(path string) (out []result, err error) {
 
 // outcome sums up the checks of an entry: finished when all work, failed when
 // nothing beyond building and starting does, and open in between. A check that
-// could not be tried keeps an entry from being finished.
+// could not be tried leaves it open.
 func outcome(found []result) (word string, n [3]int) {
 	beyond := 0
 	for _, r := range found {
@@ -236,7 +247,7 @@ func outcome(found []result) (word string, n [3]int) {
 		return "", n
 	case n[1]+n[2] == 0:
 		return "finished", n
-	case beyond == 0:
+	case beyond == 0 && n[1] > 0 && n[2] == 0:
 		return "failed", n
 	}
 	return "open", n

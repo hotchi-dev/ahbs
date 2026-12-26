@@ -33,18 +33,20 @@ const (
 	Budget  = 4 * time.Hour    // how long a lead may work, the time between turns is free
 	Grace   = 2 * time.Minute  // from the end of a turn's time until everything in it is ended
 	Judging = 45 * time.Minute // how long the judges may take
+	Silence = 10 * time.Minute // how long a turn goes on only because of a command in the background
 )
 
 // Schedule holds the times of a session.
 type Schedule struct {
 	Turns                  []Turn
 	Budget, Grace, Judging time.Duration
+	Silence                time.Duration
 }
 
 // At returns the schedule for a pace. At 8, which is for trying out a round, every
 // time is an eighth. Saving an entry and judging it take some minutes at any pace.
 func At(pace int) Schedule {
-	s := Schedule{slices.Clone(Turns), Budget, Grace, Judging}
+	s := Schedule{slices.Clone(Turns), Budget, Grace, Judging, Silence}
 	if pace <= 1 {
 		return s
 	}
@@ -53,6 +55,7 @@ func At(pace int) Schedule {
 		s.Turns[i].At /= p
 		s.Turns[i].Max /= p
 	}
+	s.Silence = max(s.Silence/p, 90*time.Second)
 	s.Budget, s.Grace, s.Judging = s.Budget/p, max(s.Grace/p, 30*time.Second), max(s.Judging/p, 20*time.Minute)
 	return s
 }

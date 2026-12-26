@@ -751,6 +751,30 @@ func TestWhatContestantsGet(t *testing.T) {
 	}
 }
 
+// A command that the lead left in the background keeps its turn, but not forever.
+func TestAForgottenCommandEndsTheTurn(t *testing.T) {
+	left := thread{Status: "completed", PendingBackgroundTasks: []struct{ Kind string }{{"command"}}}
+	if left.idle() || !left.waits() || settled.waits() || working.waits() {
+		t.Error("what is a lead waiting for?")
+	}
+	if n := len(left.PendingBackgroundTasks); n != 1 {
+		t.Error("asking changed it")
+	}
+	s := stage(t)
+	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
+	for _, x := range []struct {
+		began, last time.Duration
+		open        int64
+		want        bool
+	}{{time.Hour, 11 * time.Minute, 0, true}, {time.Hour, 9 * time.Minute, 0, false}, {time.Hour, 11 * time.Minute, 1, false}, {time.Minute, time.Hour, 0, false}} {
+		s.gate.last = ago(x.last)
+		s.gate.open.Store(x.open)
+		if got := s.silent(ago(x.began)); got != x.want {
+			t.Errorf("%+v: %t", x, got)
+		}
+	}
+}
+
 // The prompts of all turns exist, and the one after the judges has their feedback.
 func TestPrompts(t *testing.T) {
 	ts, err := (&launcher{root: ".."}).prompts(context.Background(), "HEAD", 1)

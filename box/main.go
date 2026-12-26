@@ -183,6 +183,8 @@ func as(args []string, user int) error {
 	name, home, work := "agent", home, work
 	if user == judge {
 		name, home, work = "judge", filepath.Join(court, "home"), filepath.Join(court, "project")
+		// When memory runs out, the judges go before the lead's T3 Code.
+		os.WriteFile("/proc/self/oom_score_adj", []byte("900"), 0)
 	}
 	for _, kv := range surroundings(name, home) {
 		k, v, _ := strings.Cut(kv, "=")

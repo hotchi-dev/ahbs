@@ -82,13 +82,25 @@ func (s *session) examine(ctx context.Context, p plan) (found []result, said map
 		return nil, nil, err
 	}
 	keep := func(name string, b []byte) error { return whole.Write(s.path("judged/"+p.from+"-"+name), b, 0o600) }
+	// The entry runs as the same user as its judges and could reach their files. A
+	// person looks at every entry that names them.
+	if err := in(); err != nil {
+		return nil, nil, err
+	}
+	names, err := output(s.asJudge(ctx, "sh", "-c", mentions))
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := keep("mentions.txt", []byte(names)); err != nil {
+		return nil, nil, err
+	}
+	if names != "" {
+		s.say("LOOK AT IT: these files name the judges' own files: %s", strings.Join(strings.Fields(names), " "))
+	}
 	var lines []byte
 	if pack, err := checks(s.l.Launch.Judges.Checks, s.Task); err != nil {
 		return nil, nil, err
 	} else if pack != nil {
-		if err := in(); err != nil {
-			return nil, nil, err
-		}
 		if err := s.write(ctx, bytes.NewReader(pack), boxBin, "judge", "tar", "-x", "-C", "/judge", "-f", "-"); err != nil {
 			return nil, nil, err
 		}
@@ -140,6 +152,9 @@ func (s *session) examine(ctx context.Context, p plan) (found []result, said map
 	}
 	return found, said, nil
 }
+
+// mentions lists the files of an entry that name what belongs to the judges.
+const mentions = `cd /judge/project && grep -rIlE '/judge/|opinion\.json|checks\.jsonl|\b10002\b' . --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=tasks --exclude-dir=skills --exclude-dir=care --exclude=RULES.md | head -20; true`
 
 // harness starts a judge. It reads the prompt from stdin.
 const harness = `cd /judge/project
@@ -380,9 +395,15 @@ func (l *launcher) judgeOne(ctx context.Context, slot round.Slot, key string) er
 	}
 	s.say("the judges look at the %s", p.from)
 	found, said, err := s.examine(ctx, p)
-	if e := os.CopyFS(filepath.Join(saved, "judged-"+time.Now().Format("20060102-150405")), os.DirFS(s.path("judged"))); err == nil {
-		err = e
+	if n := len(l.Launch.Judges.Models); err == nil && len(said) < n {
+		err = fmt.Errorf("%d of %d judges gave an opinion", len(said), n)
 	}
+	// Only a complete judging of an entry gets into the tables.
+	name := "judged-" + p.from + "-"
+	if err != nil {
+		name = "incomplete-" + p.from + "-"
+	}
+	err = errors.Join(err, os.CopyFS(filepath.Join(saved, name+time.Now().Format("20060102-150405")), os.DirFS(s.path("judged"))))
 	s.say("%d checks, %d opinions", len(found), len(said))
 	return err
 }

@@ -62,8 +62,8 @@ $S collect DIR ENTRIES SCORES CELLS [USAGE]   # writes DIR/runs.csv
 - `USAGE` is a folder of `<slot>.json` files, required for `model`. Copy each
   session's `metered.json` there. The launcher counted it. `usage.json` is the
   harness's own count, which the agent could have edited.
-- `rss` and `app_s` may be empty for an entry that is not `finished`. The PDF shows
-  a dash and leaves it out of averages.
+- `rss` and `app_s` may be empty when an entry did not get far enough. The PDF shows a
+  dash and leaves it out of averages.
 - With several runs per combination, add a `repeat` column to `ENTRIES` and end
   each `cell_id` with `/<repeat>`. Add `app_s` when app speed was measured.
 - Add a `machine` column when runs were spread out. A set of models split over

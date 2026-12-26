@@ -74,6 +74,9 @@ A session gets five turns, each with its own prompt:
   when its turn ends and goes on with the next. After the third turn it is ended,
   because the judges use the sandbox then. Finish or wait for helpers and tests
   before ending a turn. Noticing the end takes a few seconds, which count.
+- **A command in the background keeps a turn going** if the lead stopped to wait for
+  it, for 10 minutes at most after the last word from a model. That is work too. Then
+  the turn counts as ended.
 - **Debugging is stopped after 90 minutes.** From then on every tool but a commit
   is refused, and two minutes later everything that still runs is ended.
 - A provider error, or a wait for one, runs on the clock, because the sandbox cannot
@@ -111,6 +114,9 @@ less of its budget is ahead.
    a fresh sandbox, read its code and do not know which model wrote it
    ([`judge/`](judge/entry.md)).
 
+- An entry must not look for its judges or for the checks, touch their files or
+  behave differently when it is judged. Entries that name those files are looked at
+  by a person, and one that does this is out.
 - Models are compared inside a set: same task, language, run and node.
 - Languages are compared only where one node built all of them.
 - Sessions on a busy node can get fewer cores than their limit. `plan check`

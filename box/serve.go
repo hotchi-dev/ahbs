@@ -452,7 +452,7 @@ func (b *box) judge(from string) error {
 		if left := killAgent(func() []int { return of(judge) }); left > 0 {
 			return fmt.Errorf("%d processes of the judges are still there", left)
 		}
-		err := os.RemoveAll(court)
+		err := errors.Join(os.RemoveAll(court), sweep(judge, shared...))
 		if err == nil {
 			b.set(func(s *State) { s.Judging = false })
 		}
@@ -467,11 +467,19 @@ func (b *box) judge(from string) error {
 	if left := killAgent(b.leads); left > 0 {
 		return fmt.Errorf("%d processes of the lead are still there", left)
 	}
+	// What runs as a judge, the entry itself included, has no business in the
+	// lead's folders, and could leave something there.
+	for _, d := range []string{filepath.Dir(work), home} {
+		if err := os.Chmod(d, 0o700); err != nil {
+			return err
+		}
+	}
 	f, err := os.Open(filepath.Join(varDir, from+".tar.gz"))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	b.set(func(s *State) { s.Judging = true }) // unpacking is not the lead's work either
 	for _, d := range []string{court, court + "/home"} {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			return err
@@ -483,7 +491,9 @@ func (b *box) judge(from string) error {
 		}
 	}
 	// Unpacked with the judges' own rights, so a link in it leads nowhere else.
-	c := exec.Command("tar", "-C", court, "-xz", "--no-same-owner")
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer stop()
+	c := exec.CommandContext(ctx, "tar", "-C", court, "-xz", "--no-same-owner")
 	c.Stdin, c.Env = f, []string{"PATH=" + systemPath, "LC_ALL=C.UTF-8"}
 	if os.Getuid() == 0 {
 		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: judge, Gid: judge}}
@@ -491,8 +501,37 @@ func (b *box) judge(from string) error {
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("unpack the %s: %w: %s", from, err, out)
 	}
-	b.set(func(s *State) { s.Judging = true })
 	return nil
+}
+
+// shared are the folders everybody can write to.
+var shared = []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock"}
+
+// sweep removes what a user left in folders, or the lead could read it later.
+func sweep(user int, folders ...string) error {
+	var bad []error
+	for _, d := range folders {
+		bad = append(bad, filepath.WalkDir(d, func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return nil // it is gone, or was never there
+			}
+			i, err := e.Info()
+			if err != nil {
+				return nil
+			}
+			if s, ok := i.Sys().(*syscall.Stat_t); !ok || int(s.Uid) != user {
+				return nil
+			}
+			if err := os.RemoveAll(p); err != nil {
+				return err
+			}
+			if e.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}))
+	}
+	return errors.Join(bad...)
 }
 
 // used is how much of its budget the lead has worked.
@@ -932,6 +971,7 @@ type Sample struct {
 // kernel only knows sums.
 type tally struct {
 	last, others, peak uint64
+	kills, theirs      uint64 // for want of memory
 	judged             bool
 }
 
@@ -942,6 +982,12 @@ func (t *tally) lead(s *Sample) {
 	}
 	t.last = raw
 	s.CPUUsec = raw - min(t.others, raw)
+	kills := s.OOMKills
+	if s.Waiting && kills > t.kills {
+		t.theirs += kills - t.kills
+	}
+	t.kills = kills
+	s.OOMKills = kills - min(t.theirs, kills)
 	if t.judged = t.judged || s.Judging; !t.judged {
 		t.peak = max(t.peak, s.PeakBytes)
 	} else if !s.Waiting { // the kernel's peak may be the judges', so from samples

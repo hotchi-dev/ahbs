@@ -66,9 +66,9 @@ func (c clock) app(args []string) (int, error) {
 		c.watch(a, ended)
 	}()
 	err := cmd.Wait()
+	a.Running, a.Seconds = false, time.Since(a.Started).Seconds()
 	close(ended)
 	<-watched
-	a.Running, a.Seconds = false, time.Since(a.Started).Seconds()
 	st := cmd.ProcessState
 	a.CPU = (st.UserTime() + st.SystemTime()).Seconds()
 	if u, ok := st.SysUsage().(*syscall.Rusage); ok {

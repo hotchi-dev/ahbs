@@ -322,6 +322,24 @@ func (t thread) idle() bool {
 		slices.Contains([]string{"idle", "completed", "failed", "interrupted", "cancelled"}, t.Status)
 }
 
+// waits says that the lead has stopped and only wants to hear from a command it
+// left in the background.
+func (t thread) waits() bool {
+	n := len(t.PendingBackgroundTasks)
+	t.PendingBackgroundTasks = nil
+	return n > 0 && t.idle()
+}
+
+// silent says that no model has been at work for too long. The launcher knows only
+// what happened since it began.
+func (s *session) silent(began time.Time) bool {
+	last := s.gate.lastAnswer()
+	if last.Before(began) {
+		last = began
+	}
+	return s.gate.asked() == 0 && time.Since(last) > s.times.Silence
+}
+
 // thread reads the state and what the lead said in its last n messages.
 func (s *session) thread(ctx context.Context, n int) (t thread, said string, err error) {
 	t, all, err := s.messages(ctx, n, "assistant")
@@ -400,6 +418,7 @@ const restart = 5 * time.Minute
 // watch looks after a running session until it is over and says why it ended.
 func (s *session) watch(ctx context.Context) (why string, err error) {
 	var lost, deaf time.Time
+	began := time.Now()
 	stuck, again := 0, 0
 	ctx, stop := context.WithCancel(ctx)
 	defer func() { // whoever saves the session fetches the draft again
@@ -471,6 +490,12 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 		}
 		s.T3 = t.Status
 		now := time.Now().UTC()
+		if t.waits() {
+			s.T3 = "waits for a command"
+			if s.silent(began) { // it may hang forever, and the budget with it
+				t.PendingBackgroundTasks = nil
+			}
+		}
 		if t.idle() {
 			if s.quiet++; s.Idle == nil {
 				s.Idle = &now

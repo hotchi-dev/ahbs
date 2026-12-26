@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
+	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hotchi-dev/ahbs/internal/pipe"
 )
 
 type card struct {
@@ -180,5 +186,39 @@ func TestVerify(t *testing.T) {
 	}
 	if o := open(ledger("a/1 start 2", "a/2 start 1 lead/x")); !slices.Equal(o, []string{"s lead/x: start step 1 on a", "s lead: start step 2 on a"}) {
 		t.Errorf("open: %q", o)
+	}
+}
+
+// An agent's tools give a command an input that stays open and silent. The
+// command must end all the same.
+func TestRunWithASilentInput(t *testing.T) {
+	a, b := net.Pipe()
+	labd := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("\x01\x00\x00\x00\x03hi\n"))
+		w.Write([]byte("\x03\x00\x00\x00\x017"))
+	})
+	go pipe.Serve(context.Background(), pipe.New(a, a, func() { a.Close() }), labd)
+	l := &laboratory{machines: map[string]*machine{"arch": {link: pipe.Transport(pipe.New(b, b, func() { b.Close() }))}}}
+	c := client{dir: t.TempDir()}
+	ln, err := net.Listen("unix", filepath.Join(c.dir, "lab.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/run", l.run)
+	go http.Serve(ln, mux)
+	silent, _ := io.Pipe()
+	var out bytes.Buffer
+	done := make(chan bool)
+	go func() {
+		defer close(done)
+		if code, err := c.exec("arch", `{"Args": ["true"]}`, silent, &out, io.Discard); code != 7 || err != nil || out.String() != "hi\n" {
+			t.Errorf("exit %d, %v, output %q", code, err, out.String())
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the command ended, but lab run waits for its input")
 	}
 }

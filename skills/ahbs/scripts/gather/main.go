@@ -89,9 +89,14 @@ func summarize(r io.Reader) (summary, error) {
 	out := summary{Samples: len(s), CPU: float64(s[0].CPU) / 1e6}
 	for i, p := range s {
 		out.PeakMiB = max(out.PeakMiB, float64(p.Peak)/(1<<20))
-		out.OOM = max(out.OOM, p.OOMKills)
 		if i == 0 {
+			out.OOM = p.OOMKills
 			continue
+		}
+		if before := s[i-1].OOMKills; p.CPU < s[i-1].CPU { // both counters began again
+			out.OOM += p.OOMKills
+		} else if p.OOMKills > before {
+			out.OOM += p.OOMKills - before
 		}
 		gap := p.At.Sub(s[i-1].At).Seconds()
 		if gap <= 0 {

@@ -1360,7 +1360,7 @@ func highest(all []Run, f func(Run) float64, r Run) bool {
 func (d *doc) rawNote(p study.Program) string {
 	t := p.RawNote
 	if x := d.Pick(Where{Program: p.ID}); len(study.Vals(x, study.App)) < len(x) || d.HasAppTime && len(study.Vals(x, appSeconds)) < len(x) {
-		t = strings.TrimSpace(t + " –: the entry did not get far enough to be measured, and averages leave it out.")
+		t = strings.TrimSpace(t + " –: not measured, because the entry did not get that far. Averages leave it out.")
 	}
 	if d.ByModel() {
 		return strings.TrimSpace(t + " Max MiB: container memory.peak. Max cores: highest 1 s sample. App MiB: max RSS of the finished program in one short run. Runs with the same language and number shared a machine.")

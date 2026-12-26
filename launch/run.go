@@ -68,6 +68,9 @@ func (l *launcher) run(ctx context.Context) error {
 	if err := roomFor(l.results); err != nil {
 		return err
 	}
+	if time.Duration(l.Hours)*time.Hour != round.Budget {
+		return fmt.Errorf("round.json has %d hours, internal/round/turns.go %s. Change both", l.Hours, round.Budget)
+	}
 	key, err := readKey(l.Launch.Models)
 	if err != nil {
 		return err

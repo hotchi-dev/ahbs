@@ -424,6 +424,8 @@ func (l *laboratory) run(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ms[0].Name+" is not running", http.StatusServiceUnavailable)
 		return
 	}
+	// Otherwise the answer waits until the input has ended, which can be never.
+	http.NewResponseController(w).EnableFullDuplex()
 	to := &url.URL{Scheme: "http", Host: "labd"}
 	(&httputil.ReverseProxy{Transport: t, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(to)

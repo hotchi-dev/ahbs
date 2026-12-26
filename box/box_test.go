@@ -532,6 +532,38 @@ func TestTally(t *testing.T) {
 	}
 }
 
+// What was killed for want of memory while others were here is not the lead's.
+func TestTallyOfKills(t *testing.T) {
+	var m tally
+	for i, x := range []struct {
+		waiting   bool
+		kills, is uint64
+	}{{false, 1, 1}, {true, 1, 1}, {true, 4, 1}, {false, 4, 1}, {false, 6, 3}} {
+		s := Sample{OOMKills: x.kills, Waiting: x.waiting}
+		if m.lead(&s); s.OOMKills != x.is {
+			t.Errorf("sample %d: %d, want %d", i, s.OOMKills, x.is)
+		}
+	}
+}
+
+func TestSweep(t *testing.T) {
+	d := t.TempDir()
+	put(t, d+"/a/b/secret", "x")
+	os.Symlink("/etc/hostname", d+"/a/link")
+	if err := sweep(os.Getuid()+1, d, "/no/such/folder"); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(d + "/a/b/secret"); err != nil {
+		t.Error("it took what belongs to somebody else")
+	}
+	if err := sweep(os.Getuid(), d+"/a"); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Lstat(d + "/a"); err == nil {
+		t.Error("something is left")
+	}
+}
+
 // The judges get a copy of the draft, only while the lead waits, and leave
 // nothing behind.
 func TestJudges(t *testing.T) {
@@ -555,6 +587,7 @@ func TestJudges(t *testing.T) {
 		t.Errorf("without a draft: %d", w.Code)
 	}
 	b.draft()
+	shared = []string{t.TempDir()}
 	for range 2 { // a launcher that starts again asks again
 		if w := post(b, "judge?from=draft"); w.Code != 200 || models() != 503 {
 			t.Fatalf("%d %s", w.Code, w.Body)
