@@ -16,8 +16,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,7 +65,12 @@ func main() {
 		}
 		w.Flush()
 		wall := time.Duration(r.Waves()) * (round.Budget + round.Judging + time.Duration(r.Changeover)*time.Minute)
-		fmt.Fprintf(os.Stderr, "%d runs, %d agent-hours at most, about %.0f hours start to finish if every lead uses its whole budget and the judges all their time\n", len(r.Slots), len(r.Slots)*r.Hours, wall.Hours())
+		fmt.Fprintf(os.Stderr, "%d runs, %d agent-hours at most. The %d waves take about %.0f hours if every lead uses its whole budget and the judges of the drafts all their time\n", len(r.Slots), len(r.Slots)*r.Hours, r.Waves(), wall.Hours())
+		most := map[string]int{}
+		for _, s := range r.Slots {
+			most[s.On.SSH]++
+		}
+		fmt.Fprintf(os.Stderr, "The final judging comes after them. Its checks run alone on a computer, and one computer has %d entries\n", slices.Max(slices.Collect(maps.Values(most))))
 	case "check":
 		if !check(r) {
 			os.Exit(1)

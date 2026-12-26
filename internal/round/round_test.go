@@ -94,6 +94,8 @@ func TestBadPlansAreRefused(t *testing.T) {
 		`"gpu": "nvidia"|"gpu": "intel"`:                "want amd, nvidia or shared",
 		`_gib": 12, "at|_gib": 11, "at`:                 "4 sessions of route need 12 GiB of graphics memory, and gpu_total_gib is 11",
 		`"podman"|"runc"`:                               "want docker or podman",
+		`"nodes"|"judges": {"models": ["claude-a", "gpt-b", "gemini-c", "gpt-d"]}, "nodes"`: "at most 3",
+		`"nodes"|"judges": {"models": ["llama-a"]}, "nodes"`:                                "no harness for",
 	} {
 		a, b, _ := strings.Cut(change, "|")
 		good := file(t, "config.example.json")

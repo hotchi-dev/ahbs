@@ -193,6 +193,14 @@ func Load(round, config []byte) (Round, error) {
 			}
 		}
 	}
+	if n := len(r.Launch.Judges.Models); n > MostJudges {
+		bad = append(bad, fmt.Errorf("judges: %d models do not fit into the %s there are for a draft, at most %d", n, Judging, MostJudges))
+	}
+	for _, m := range r.Launch.Judges.Models {
+		if !slices.ContainsFunc([]string{"claude-", "gpt-", "gemini-"}, func(p string) bool { return strings.HasPrefix(m, p) }) {
+			bad = append(bad, fmt.Errorf("judges: no harness for %q", m))
+		}
+	}
 	for _, m := range r.Models {
 		if !slices.Contains(r.Helpers[m.Short], m.ID) {
 			bad = append(bad, fmt.Errorf("round: helpers.%s must list %s and its helpers", m.Short, m.ID))

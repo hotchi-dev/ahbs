@@ -38,7 +38,7 @@ type options struct {
 	node, only, model string
 	wave, pace        int
 	yes, keep, full   bool
-	drafts            bool
+	drafts, again     bool
 }
 
 // launcher holds the plan and the place results go to.
@@ -73,6 +73,7 @@ func run() error {
 	fs.BoolVar(&l.yes, "yes", false, "really use the models")
 	fs.BoolVar(&l.full, "full", false, "check as many sandboxes at once as a wave has")
 	fs.BoolVar(&l.drafts, "draft", false, "judge the drafts, not the entries")
+	fs.BoolVar(&l.again, "again", false, "judge what is judged already once more")
 	fs.BoolVar(&l.keep, "keep", false, "leave the sandboxes in place afterwards")
 	fs.Parse(os.Args[2:])
 	var err error

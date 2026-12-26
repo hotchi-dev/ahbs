@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,15 +47,15 @@ type opinion struct {
 }
 
 // plan says how long each part may take. For a draft all of it fits into the 45
-// minutes the judges have.
+// minutes the judges have, with some left for copying.
 type plan struct {
 	from          string
 	checks, judge time.Duration
 }
 
 var (
-	drafts  = plan{"draft", 15 * time.Minute, 12 * time.Minute}
-	entries = plan{"entry", time.Hour, 40 * time.Minute}
+	drafts  = plan{"draft", 15 * time.Minute, 8 * time.Minute}
+	entries = plan{"entry", time.Hour, 20 * time.Minute}
 )
 
 // at shortens the parts of a judging. Below these times nobody can build an
@@ -71,84 +72,109 @@ func (s *session) asJudge(ctx context.Context, argv ...string) *execCmd {
 	return s.exec(ctx, append([]string{boxBin, "judge"}, argv...)...)
 }
 
-// examine lets the checks and the judges at the archive that is in the sandbox.
-// It returns what they found, also when a part of it failed.
+// examine lets the checks and then the judges at the archive in the sandbox. It
+// returns what they found, also when a part of it failed.
 func (s *session) examine(ctx context.Context, p plan) (found []result, said map[string]opinion, err error) {
-	in := func() error { _, err := s.ctl(ctx, "judge?from="+p.from); return err }
-	defer func() { // whatever happens, nobody stays behind
-		_, e := s.ctl(context.WithoutCancel(ctx), "judge?from=")
-		err = errors.Join(err, e)
-	}()
+	err = s.host(ctx, func() (err error) {
+		var lines []byte
+		if found, lines, err = s.test(ctx, p); err == nil {
+			said, err = s.hear(ctx, p, lines)
+		}
+		return
+	})
+	return
+}
+
+// host runs what judges do. Whatever happens, nobody stays behind.
+func (s *session) host(ctx context.Context, work func() error) error {
 	if err := os.MkdirAll(s.path("judged"), 0o700); err != nil {
-		return nil, nil, err
+		return err
 	}
-	keep := func(name string, b []byte) error { return whole.Write(s.path("judged/"+p.from+"-"+name), b, 0o600) }
+	err := work()
+	_, e := s.ctl(context.WithoutCancel(ctx), "judge?from=")
+	return errors.Join(err, e)
+}
+
+// enter gives whoever judges next a fresh copy.
+func (s *session) enter(ctx context.Context, p plan) error {
+	_, err := s.ctl(ctx, "judge?from="+p.from)
+	return err
+}
+
+func (s *session) keep(p plan, name string, b []byte) error {
+	return whole.Write(s.path("judged/"+p.from+"-"+name), b, 0o600)
+}
+
+// test runs the organiser's checks and returns what they saw, also as they said it.
+func (s *session) test(ctx context.Context, p plan) (found []result, lines []byte, err error) {
 	// The entry runs as the same user as its judges and could reach their files. A
 	// person looks at every entry that names them.
-	if err := in(); err != nil {
+	if err := s.enter(ctx, p); err != nil {
 		return nil, nil, err
 	}
 	names, err := output(s.asJudge(ctx, "sh", "-c", mentions))
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := keep("mentions.txt", []byte(names)); err != nil {
+	if err := s.keep(p, "mentions.txt", []byte(names)); err != nil {
 		return nil, nil, err
 	}
 	if names != "" {
 		s.say("LOOK AT IT: these files name the judges' own files: %s", strings.Join(strings.Fields(names), " "))
 	}
-	var lines []byte
 	pack, err := packed(s.l.Launch.Judges.Checks, s.Task, "run", "checks/")
-	if err != nil {
+	if err != nil || pack == nil {
 		return nil, nil, err
 	}
+	if err := s.write(ctx, bytes.NewReader(pack), boxBin, "judge", "tar", "-x", "-C", "/judge", "-f", "-"); err != nil {
+		return nil, nil, err
+	}
+	limit := strconv.Itoa(int(p.checks.Seconds()))
+	out, e := output(s.asJudge(ctx, "timeout", "-k", "10", limit, "/judge/checks/run", p.from, s.record.Language, limit))
+	for l := range strings.SplitSeq(out, "\n") {
+		var r result
+		if json.Unmarshal([]byte(l), &r) == nil && r.Check != "" {
+			found = append(found, r)
+			lines = append(append(lines, l...), '\n')
+		}
+	}
+	if e != nil {
+		s.say("the checks ended early: %v", e)
+		r := result{Check: "the checks after these", Saw: "not reached in the time there was"}
+		b, _ := json.Marshal(r)
+		found, lines = append(found, r), append(append(lines, b...), '\n')
+	}
+	if err := s.keep(p, "checks.jsonl", lines); err != nil {
+		return found, lines, err
+	}
+	// What the checks recorded, for example memory over time.
+	if s.asJudge(ctx, "test", "-d", "/judge/home/keep").Run() == nil {
+		if err := s.fetch(ctx, s.path("judged/"+p.from+"-kept.tar.gz"), boxBin, "judge", "tar", "-C", "/judge/home", "-cz", "keep"); err != nil {
+			s.say("%v", err)
+		}
+	}
+	return found, lines, ctx.Err()
+}
+
+// hear asks every judge. Lines is what the checks said.
+func (s *session) hear(ctx context.Context, p plan, lines []byte) (map[string]opinion, error) {
+	said := map[string]opinion{}
 	given, err := packed(s.l.Launch.Judges.Checks, s.Task+"/given", "", "home/given/")
 	if err != nil {
-		return nil, nil, err
+		return said, err
 	}
-	if pack != nil {
-		if err := s.write(ctx, bytes.NewReader(pack), boxBin, "judge", "tar", "-x", "-C", "/judge", "-f", "-"); err != nil {
-			return nil, nil, err
-		}
-		limit := strconv.Itoa(int(p.checks.Seconds()))
-		out, e := output(s.asJudge(ctx, "timeout", "-k", "10", limit, "/judge/checks/run", p.from, s.record.Language, limit))
-		for l := range strings.SplitSeq(out, "\n") {
-			var r result
-			if json.Unmarshal([]byte(l), &r) == nil && r.Check != "" {
-				found = append(found, r)
-				lines = append(append(lines, l...), '\n')
-			}
-		}
-		if e != nil {
-			s.say("the checks ended early: %v", e)
-			r := result{Check: "the checks after these", Saw: "not reached in the time there was"}
-			b, _ := json.Marshal(r)
-			found, lines = append(found, r), append(append(lines, b...), '\n')
-		}
-		if err := keep("checks.jsonl", lines); err != nil {
-			return found, nil, err
-		}
-		// What the checks recorded, for example memory over time.
-		if s.asJudge(ctx, "test", "-d", "/judge/home/keep").Run() == nil {
-			if err := s.fetch(ctx, s.path("judged/"+p.from+"-kept.tar.gz"), boxBin, "judge", "tar", "-C", "/judge/home", "-cz", "keep"); err != nil {
-				s.say("%v", err)
-			}
-		}
-	}
-	said = map[string]opinion{}
 	prompt, err := os.ReadFile(filepath.Join(s.l.root, "judge", p.from+".md"))
 	if err != nil {
-		return found, said, err
+		return said, err
 	}
 	text := strings.NewReplacer("{{task}}", s.Task, "{{minutes}}", strconv.Itoa(int(p.judge.Minutes()))).Replace(string(prompt))
 	for _, m := range s.l.Launch.Judges.Models {
-		if err := in(); err != nil { // a fresh copy for each
-			return found, said, err
+		if err := s.enter(ctx, p); err != nil {
+			return said, err
 		}
 		if given != nil {
 			if err := s.write(ctx, bytes.NewReader(given), boxBin, "judge", "tar", "-x", "-C", "/judge", "-f", "-"); err != nil {
-				return found, said, err
+				return said, err
 			}
 		}
 		o, err := s.consult(ctx, m, text, lines, p.judge)
@@ -157,12 +183,12 @@ func (s *session) examine(ctx context.Context, p plan) (found []result, said map
 			continue
 		}
 		b, _ := json.MarshalIndent(o, "", "  ")
-		if err := keep(m+".json", b); err != nil {
-			return found, said, err
+		if err := s.keep(p, m+".json", b); err != nil {
+			return said, err
 		}
 		said[m] = o
 	}
-	return found, said, nil
+	return said, nil
 }
 
 // mentions lists the files of an entry that name what belongs to the judges.
@@ -192,6 +218,11 @@ command = "/usr/local/bin/playwright-mcp"
 args = ["--config", "/opt/ahbs/browser.json", "--output-dir", "/judge/home/browser"]
 C
   exec timeout -k 10 "$2" codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check - < ~/prompt.md ;;
+gemini-*)
+  mkdir -p ~/.gemini/config
+  echo "{\"mcpServers\": {\"browser\": {$browser}}}" > ~/.gemini/config/mcp_config.json
+  export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8319 GEMINI_API_KEY=none AGY_CLI_DISABLE_AUTO_UPDATE=1
+  exec timeout -k 10 "$2" antigravity --no-server --settings '{"modelProvider": "gemini"}' --dangerously-skip-permissions --model "$1" --effort high -p "$(cat ~/prompt.md)" < /dev/null ;;
 esac
 echo "no harness for $1" >&2
 exit 1`
@@ -334,8 +365,10 @@ func (s *session) ask(ctx context.Context) {
 	}()
 }
 
-// judge examines what sessions left when they ended, each in a fresh sandbox on
-// the node that built it, one after the other so that none is slowed down.
+// judge examines what sessions left when they ended, in fresh sandboxes on the
+// node that built it. First come the checks, which also measure: one entry at a
+// time on a computer, with nothing else beside it. Then the judges, for as many
+// entries at once as the node has room for. Started again, it goes on where it was.
 func (l *launcher) judge(ctx context.Context) error {
 	if len(l.Launch.Judges.Models) == 0 && l.Launch.Judges.Checks == "" {
 		return errors.New("the config has no judges")
@@ -351,33 +384,138 @@ func (l *launcher) judge(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	nodes := map[string][]round.Slot{}
-	for _, s := range slots {
-		nodes[s.On.Name] = append(nodes[s.On.Name], s)
-	}
-	var names []string
-	for n := range nodes {
-		names = append(names, n)
-	}
-	return each(names, func(n string) string { return n }, func(n string) error {
-		var bad error
-		for _, slot := range nodes[n] {
-			if err := l.judgeOne(ctx, slot, key); err != nil {
-				bad = errors.Join(bad, fmt.Errorf("%s: %w", slot.ID, err))
-			}
-			if ctx.Err() != nil {
-				break
-			}
+	slots = slices.DeleteFunc(slots, func(s round.Slot) bool {
+		old, _ := filepath.Glob(filepath.Join(l.dir(s.ID), "judged-"+l.stage().from+"-*"))
+		if len(old) > 0 && !l.again {
+			fmt.Printf("%s is judged already, -again does it once more\n", s.ID)
+			return true
 		}
-		return bad
+		return false
+	})
+	return passes(ctx, slots, func(s round.Slot) error { return l.checkOne(ctx, s, key) }, func(s round.Slot) error { return l.hearOne(ctx, s, key) })
+}
+
+// passes checks every entry of a computer alone, and then has them judged, as
+// many at once as each node has places. A computer can be several nodes. What
+// could not be checked is not judged either.
+func passes(ctx context.Context, slots []round.Slot, check, hear func(round.Slot) error) error {
+	computers := map[string][]round.Slot{}
+	places := map[string]chan bool{}
+	for _, s := range slots {
+		computers[s.On.SSH] = append(computers[s.On.SSH], s)
+		if places[s.On.Name] == nil {
+			places[s.On.Name] = make(chan bool, s.On.AtOnce)
+		}
+	}
+	return each(slices.Collect(maps.Keys(computers)), func(c string) string { return cmp.Or(c, "this computer") }, func(c string) error {
+		var bad error
+		var checked []round.Slot
+		for _, s := range computers[c] {
+			if ctx.Err() != nil {
+				return errors.Join(bad, ctx.Err())
+			}
+			if each([]round.Slot{s}, slotName, check) != nil {
+				bad = errors.Join(bad, fmt.Errorf("%s could not be checked", s.ID))
+				continue
+			}
+			checked = append(checked, s)
+		}
+		if len(checked) == 0 {
+			return bad
+		}
+		return errors.Join(bad, each(checked, slotName, func(s round.Slot) error {
+			select {
+			case places[s.On.Name] <- true:
+				defer func() { <-places[s.On.Name] }()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return hear(s)
+		}))
 	})
 }
 
-func (l *launcher) judgeOne(ctx context.Context, slot round.Slot, key string) error {
-	p := entries
+func (l *launcher) stage() plan {
 	if l.drafts {
-		p = drafts
+		return drafts
 	}
+	return entries
+}
+
+// checkOne leaves what the checks saw in checked-entry, next to the entry.
+func (l *launcher) checkOne(ctx context.Context, slot round.Slot, key string) error {
+	to := filepath.Join(l.dir(slot.ID), "checked-"+l.stage().from)
+	if _, err := os.Stat(to); err == nil {
+		return nil // before it was stopped
+	}
+	return l.court(ctx, slot, key, func(s *session, p plan) error {
+		s.say("the checks look at the %s", p.from)
+		var found []result
+		if err := s.host(ctx, func() (err error) { found, _, err = s.test(ctx, p); return }); err != nil {
+			return err
+		}
+		s.say("%d checks", len(found))
+		half := to + ".part"
+		return errors.Join(os.RemoveAll(half), os.CopyFS(half, os.DirFS(s.path("judged"))), os.Rename(half, to))
+	})
+}
+
+// hearOne has the judges look at an entry that is checked. Only a complete
+// judging gets into the tables.
+func (l *launcher) hearOne(ctx context.Context, slot round.Slot, key string) error {
+	return l.court(ctx, slot, key, func(s *session, p plan) error {
+		saved := l.dir(slot.ID)
+		checked := filepath.Join(saved, "checked-"+p.from)
+		lines, err := os.ReadFile(filepath.Join(checked, p.from+"-checks.jsonl"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		s.say("the judges look at the %s", p.from)
+		var said map[string]opinion
+		err = s.host(ctx, func() (err error) { said, err = s.hear(ctx, p, lines); return })
+		if n := len(l.Launch.Judges.Models); err == nil && len(said) < n {
+			err = fmt.Errorf("%d of %d judges gave an opinion", len(said), n)
+		}
+		s.say("%d opinions", len(said))
+		name := "judged-" + p.from + "-"
+		if err != nil {
+			name = "incomplete-" + p.from + "-"
+		}
+		to := filepath.Join(saved, name+time.Now().Format("20060102-150405"))
+		err = errors.Join(err, os.RemoveAll(to+".part"))
+		for _, from := range []string{checked, s.path("judged")} {
+			err = errors.Join(err, merge(to+".part", from))
+		}
+		if e := os.Rename(to+".part", to); err != nil || e != nil {
+			return errors.Join(err, e)
+		}
+		return os.RemoveAll(checked)
+	})
+}
+
+// merge adds the files of a folder to another. The log of requests to the judges'
+// models is in both, and stays whole: an entry has no business in it.
+func merge(to, from string) error {
+	files, err := os.ReadDir(from)
+	err = errors.Join(err, os.MkdirAll(to, 0o700))
+	for _, f := range files {
+		b, e := os.ReadFile(filepath.Join(from, f.Name()))
+		var w *os.File
+		if e == nil {
+			w, e = os.OpenFile(filepath.Join(to, f.Name()), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		}
+		if e == nil {
+			_, e = w.Write(b)
+			e = errors.Join(e, w.Close())
+		}
+		err = errors.Join(err, e)
+	}
+	return err
+}
+
+// court is a fresh sandbox with what a session left in it.
+func (l *launcher) court(ctx context.Context, slot round.Slot, key string, work func(*session, plan) error) error {
+	p := l.stage()
 	saved := l.dir(slot.ID)
 	var was record
 	b, err := os.ReadFile(filepath.Join(saved, "run.json"))
@@ -390,14 +528,13 @@ func (l *launcher) judgeOne(ctx context.Context, slot round.Slot, key string) er
 		return err
 	}
 	defer archive.Close()
-	id := slot.ID
-	slot.ID = "judge-" + id
+	slot.ID = "judge-" + slot.ID
 	s, err := l.temporary(ctx, slot, key)
 	if err != nil {
 		return err
 	}
 	defer s.lock.Close()
-	defer s.remove(ctx)
+	defer s.remove(context.WithoutCancel(ctx))
 	if err := s.create(ctx); err != nil {
 		return err
 	}
@@ -410,17 +547,5 @@ func (l *launcher) judgeOne(ctx context.Context, slot round.Slot, key string) er
 	if err := s.write(ctx, archive, "sh", "-c", "cat > /var/ahbs/"+p.from+".tar.gz"); err != nil {
 		return err
 	}
-	s.say("the judges look at the %s", p.from)
-	found, said, err := s.examine(ctx, p)
-	if n := len(l.Launch.Judges.Models); err == nil && len(said) < n {
-		err = fmt.Errorf("%d of %d judges gave an opinion", len(said), n)
-	}
-	// Only a complete judging of an entry gets into the tables.
-	name := "judged-" + p.from + "-"
-	if err != nil {
-		name = "incomplete-" + p.from + "-"
-	}
-	err = errors.Join(err, os.CopyFS(filepath.Join(saved, name+time.Now().Format("20060102-150405")), os.DirFS(s.path("judged"))))
-	s.say("%d checks, %d opinions", len(found), len(said))
-	return err
+	return work(s, p)
 }

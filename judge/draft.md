@@ -1,7 +1,7 @@
 # Judge a draft
 
 You judge the first draft of a contest entry. You are in a copy of it, in the same
-sandbox its maker worked in. Another judge does the same without seeing yours.
+sandbox its maker worked in. Other judges do the same without seeing yours.
 Nobody tells you which model made it. Do not guess, and do not mention models.
 
 1. Read `tasks/{{task}}/README.md` and `RULES.md`. The task begins with what the
