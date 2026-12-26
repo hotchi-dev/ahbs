@@ -47,6 +47,8 @@ public interface GameSession extends AutoCloseable {
 
     // The planner, used the way the bot uses Baritone.
     void setGoalAndPath(Goal goal);
+    /** The same for a goal in any dimension. The planner takes the Waystones it needs by itself. */
+    void setGoalAndPath(Goal goal, String dimension);
     void cancelPath();
     boolean isPathing();
     /** Feet positions still ahead on the current path, or empty. */

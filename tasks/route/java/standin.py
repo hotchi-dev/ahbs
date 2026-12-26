@@ -6,6 +6,7 @@ nothing about Minecraft physics.
 import sys
 
 tick, x, z, yaw, goal, held, events = 0, 0.5, 0.5, 0.0, None, set(), []
+here = "minecraft:overworld"
 ground = {"minecraft:overworld": "minecraft:grass_block[snowy=false]", "minecraft:the_nether": "minecraft:netherrack"}
 seen = "minecraft:overworld"
 
@@ -15,12 +16,12 @@ def near(v):
 
 
 def answer(v):
-    global tick, x, yaw, goal, seen
+    global tick, x, yaw, goal, seen, here
     match v:
         case ["hello", _]:
             return "1 -64 320"
         case ["player"]:
-            return f"{tick} minecraft:overworld {x} 64 {z} 0 0 0 {yaw} 0 20 20 5 300 0 1 0 0 0 0 0 0 0"
+            return f"{tick} {here} {x} 64 {z} 0 0 0 {yaw} 0 20 20 5 300 0 1 0 0 0 0 0 0 0"
         case ["inventory"]:
             return "0,minecraft:iron_pickaxe,1,0 1,minecraft:dirt,16,0"
         case ["loaded", a, *_]:
@@ -33,7 +34,11 @@ def answer(v):
             seen = name
             return "1"
         case ["goal", kind, *n]:
+            where = n.pop() if ":" in n[-1] else here
+            if where not in ground:
+                raise ValueError("no such dimension")
             goal = (int(n[0]), int(n[3]) if kind == "near" else 0)
+            here = where  # a real planner walks to a Waystone first
         case ["cancel"]:
             goal = None
         case ["pathing"]:

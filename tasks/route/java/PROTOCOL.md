@@ -22,7 +22,7 @@ stderr. Flush after every answer.
 | `dimension ID` | boolean. Read blocks from this dimension of the world, without moving the player |
 | `loaded X Y Z` | boolean |
 | `block X Y Z` | full block state with its properties |
-| `goal block X Y Z`, `goal near X Y Z DISTANCE`, `goal xz X Z` | nothing |
+| `goal block X Y Z [DIMENSION]`, `goal near X Y Z DISTANCE [DIMENSION]`, `goal xz X Z [DIMENSION]` | nothing. Without a dimension, the goal is in the player's |
 | `cancel` | nothing |
 | `pathing` | boolean |
 | `path` | one `x,y,z` per feet position still ahead |
@@ -41,7 +41,8 @@ stderr. Flush after every answer.
 | `quit` | no answer. Exit with status 0 |
 
 With a goal set, your planner drives the player on every tick, as Baritone
-does in the game. Inputs from `force`, `look` and `dig` replace the planner's
+does in the game. It uses Waystones by itself where that is faster, and has to
+when the goal is in another dimension. Inputs from `force`, `look` and `dig` replace the planner's
 for as long as they are held, which is how the bot's reflexes interrupt a walk.
 With no goal, only the Java side moves the player.
 

@@ -44,6 +44,13 @@ class SessionTest {
             check(walk(game, new GoalXZ(5000, 0), 20) == -1, "reached an impossible goal");
             game.cancelPath();
 
+            game.setGoalAndPath(new GoalNear(40, 64, 0, 1), "minecraft:the_nether");
+            for (int i = 0; i < 400 && !game.pathEvents().contains("AT_GOAL"); i++) game.tick();
+            check(game.player().dimension().equals("minecraft:the_nether"), "a goal in another dimension");
+            game.setGoalAndPath(new GoalNear(10, 64, 0, 1), "minecraft:overworld");
+            for (int i = 0; i < 400 && !game.pathEvents().contains("AT_GOAL"); i++) game.tick();
+            check(game.player().dimension().equals("minecraft:overworld"), "the way back");
+
             check(game.startDestroy(new Pos(11, 63, 0), Face.UP), "dig in reach");
             check(!game.startDestroy(new Pos(90, 63, 0), Face.UP), "dig out of reach was allowed");
             check(game.useOn(Hand.MAIN_HAND, new Hit(new Pos(11, 63, 0), Face.UP, 11.5, 64, 0.5)), "use in reach");

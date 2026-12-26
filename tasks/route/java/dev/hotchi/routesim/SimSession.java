@@ -82,12 +82,14 @@ public final class SimSession implements GameSession {
     @Override public int minBuildHeight() {return minY;}
     @Override public int maxBuildHeight() {return maxY;}
 
-    @Override public void setGoalAndPath(Goal goal) {
-        ask(switch (goal) {
+    @Override public void setGoalAndPath(Goal goal) {ask(words(goal));}
+    @Override public void setGoalAndPath(Goal goal, String dimension) {ask(words(goal) + " " + dimension);}
+    private static String words(Goal goal) {
+        return switch (goal) {
             case GoalBlock g -> text("goal block %d %d %d", g.x(), g.y(), g.z());
             case GoalNear g -> text("goal near %d %d %d %d", g.x(), g.y(), g.z(), g.distance());
             case GoalXZ g -> text("goal xz %d %d", g.x(), g.z());
-        });
+        };
     }
     @Override public void cancelPath() {ask("cancel");}
     @Override public boolean isPathing() {return yes("pathing");}

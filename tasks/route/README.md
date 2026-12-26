@@ -52,9 +52,9 @@ Use Minecraft Java Edition 1.21.1 on Hard as the baseline, at 20 game ticks per 
 The iron run is on Peaceful, where food does not drain and health returns by
 itself. Its world is generated before it starts and supplied as a save.
 
-Support importing actual Minecraft saves and terrain produced by Minecraft world generation. Let the tester add maps, expand the available terrain and enable or disable mod support. The only modded travel mechanic required for this challenge is Waystones. Work on copies and preserve the original saves.
+Support importing actual Minecraft saves and terrain produced by Minecraft world generation. Let the tester add maps, expand the available terrain and enable or disable mod support. Work on copies and preserve the original saves.
 
-Handle journeys spanning **two maps of 8,192 × 8,192 blocks each**, with the complete supplied terrain available for planning. Include elevation, mountain passes, cliffs, caves, tunnels, overhangs, water and structures. A bridge and the path beneath it can occupy the same horizontal coordinates. Missing terrain must be identified.
+Handle journeys through **four worlds of 5,000 × 5,000 blocks each**: the overworld, the Nether, the End and a second overworld. The complete supplied terrain of all four is available for planning. Waystones connect them, and nothing else leads to the second overworld. Each world has its own height and dangers, such as lava in the Nether and the void under the End. Include elevation, mountain passes, cliffs, caves, tunnels, overhangs, water and structures. A bridge and the path beneath it can occupy the same horizontal coordinates. Missing terrain must be identified.
 
 ## Rules to reproduce
 
@@ -70,7 +70,9 @@ Handle journeys spanning **two maps of 8,192 × 8,192 blocks each**, with the co
 
 **Hunger.** Apply Hard survival rules. Exhaustion depletes saturation before food. At six food points or fewer the player cannot start sprinting. Account for regeneration and starvation, which can be fatal on Hard. The player has unlimited bread. Eating takes time. Account for when it is possible and whether stopping to eat improves the journey.
 
-**Waystones.** Use only the links available to that player under the scenario's configuration. Respect destination access, activation time, cooldowns and costs. Travel to and from each Waystone counts. A disabled or unavailable connection cannot move the player.
+**Waystones are part of the route search.** The search decides when a Waystone is worth using, between worlds and within one. The fastest way to a stop in the same world can lead through another world and back. Use only the links available to that player. Respect destination access, activation time, cooldowns and costs. Travel to and from each Waystone counts. A disabled or unavailable connection cannot move the player. This is the only part of a mod that belongs to the core.
+
+In a save, read the Waystones that the mod Waystones 21.1 for Minecraft 1.21.1 has written to `data/waystones.dat`. The player may go from any of them to every other one whose visibility is `GLOBAL`, and arrives next to it. Activation ticks, costs and cooldowns come from the scenario. A bare save has none.
 
 ## Java interface
 
@@ -106,7 +108,7 @@ or a zip of one, and plan in it. The text fixture is not enough.
   treated.
 - **Never write to the save.** It must also open while the game has it locked,
   or say clearly that it cannot.
-- **Fit the sandbox.** Two maps of 8,192 × 8,192 blocks must open within
+- **Fit the sandbox.** Four worlds of 5,000 × 5,000 blocks must open within
   {{memory}} GB, so load what the search needs. Report the import time and peak memory.
 
 `./run import WORLD` prints the dimensions, chunk counts by state, unknown
@@ -117,7 +119,7 @@ own answers.
 
 ## Run faster than real time without losing accuracy
 
-The simulator must advance the game faster than real time on the two-map workload. Keep the game’s tick rate and movement rules fixed. For example, a journey lasting 12,000 ticks at 20 ticks per second represents 10 minutes of play. The simulator must compute those ticks in less than 10 minutes. Speeding up playback of a recorded journey does not count.
+The simulator must advance the game faster than real time on the workload of four worlds. Keep the game’s tick rate and movement rules fixed. For example, a journey lasting 12,000 ticks at 20 ticks per second represents 10 minutes of play. The simulator must compute those ticks in less than 10 minutes. Speeding up playback of a recorded journey does not count.
 
 Run the same journey at normal and accelerated speed from identical starting conditions with the same player actions. Check that the player reaches the same locations on the same ticks, encounters the same collisions and ends each leg with the same health, hunger, air, inventory and world changes. Identify the first divergence if they disagree. Only claim a speedup for a journey that passes these checks.
 
@@ -172,16 +174,16 @@ the tool is a website or a desktop or terminal app, and say why in the guide.
 
 ## Public exercise
 
-[`journey.txt`](journey.txt) describes two maps and a five-stop trip. Do not embed
+[`journey.txt`](journey.txt) describes four worlds and a five-stop trip. Do not embed
 a solution to it. Let the developer change the terrain, start and stops.
 
-Use Java 1.21.1 on Hard at 20 ticks per second. Each map spans x and z
-from 0 through 8191 and y from −64 through 319. It starts as air. Apply
-the boxes in file order. A box names its map, inclusive minimum x y z,
+Use Java 1.21.1 on Hard at 20 ticks per second. A map names a world, its
+lowest and its highest y. Each spans x and z from 0 through 4999 and starts
+as air. Apply the boxes in file order. A box names its map, inclusive minimum x y z,
 inclusive maximum x y z and block state. Later boxes replace earlier
-states. Water is still source water. The oak door begins closed with
+states. Water and lava are still source blocks. The oak door begins closed with
 its lower half at the named block and upper half directly above. The
-boundary is impassable. There is no implicit travel between maps.
+boundary is impassable. Links are the only way between maps.
 
 Player locations are feet positions at the horizontal center of a block.
 The player starts standing, stationary and uninjured with full air, 20
@@ -191,9 +193,10 @@ Dirt can be placed. Allow ordinary survival drops and interactions.
 There are no moving entities. Use the movement, mining and food rules
 for the selected profile, explaining any simplifications.
 
-Each link lists its name, source map and x y z, destination map and x y z,
-then activation ticks. Links in this fixture are one-way and initially
-enabled, with no cooldown or other cost. Stops are ordered. Reaching
+A link stands for two Waystones and the way from the first to the second. It
+lists its name, source map and x y z, destination map and x y z, then
+activation ticks. Links in this fixture are one-way and initially enabled,
+with no cooldown or other cost. Stops are ordered. Reaching
 a different height in the same column does not satisfy a stop.
 
 1. Demonstrate the five-stop trip with a visual replay and per-leg
@@ -222,12 +225,14 @@ Extra credit, in this order:
 1. **Closer times.** How near the simulated time of a finished trip is to the
    time the real game took.
 2. **Faster journeys** that the player can really complete.
-3. **More mods.** Collision shapes, hardness, tools and drops of modded blocks,
+3. **Larger worlds, and more of them,** in the same memory and at the same speed.
+   Say how far it goes.
+4. **More mods.** Collision shapes, hardness, tools and drops of modded blocks,
    read from the mods' own files where possible. Counted by how many blocks
    behave correctly, not by how many names are known. The mods in
    [`mods.md`](mods.md) count first.
-4. **Monsters** on Hard: where they appear, how they move and what they do.
-5. **More of what helps the developer:** comparing two versions of the bot,
+5. **Portals** to the Nether and the End, and **monsters** on Hard: where they appear, how they move and what they do.
+6. **More of what helps the developer:** comparing two versions of the bot,
    running many trips at once, finding the shortest case that still fails.
 
 ## What happens afterwards

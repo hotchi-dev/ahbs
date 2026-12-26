@@ -2,7 +2,7 @@
 
 | Task | Build | Languages |
 |---|---|---|
-| [`route`](route/README.md) | a simulator that plans and replays Minecraft journeys, imports real worlds and can be driven from Java | TypeScript, Rust, Python |
+| [`route`](route/README.md) | a simulator that plans and replays Minecraft journeys through four worlds, imports real saves and can be driven from Java | TypeScript, Rust, Python |
 | [`infra`](infra/README.md) | a command-line tool that keeps AI agent sessions going when their machine dies, for six agent apps on four Linux distributions | Go, Python, Rust |
 
 The launcher gives a contestant its task folder, [`RULES.md`](../RULES.md), the
