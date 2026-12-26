@@ -5,7 +5,9 @@ installed. Everything else comes from your package manager.
 
 ## MCP servers
 
-Every session has the same two and no others, whatever its harness:
+Every session has the same two, whatever its harness and language. Do not add others.
+The time a call takes is not part of your 4 hours, up to two minutes a call, as long as
+none of your models works meanwhile.
 
 | Server | For |
 |---|---|

@@ -783,3 +783,72 @@ func TestTraceKeepsWhatItCannotWrite(t *testing.T) {
 		t.Errorf("%q %q %v", b, left, err)
 	}
 }
+
+// A call to an MCP server costs the lead nothing, unless a model works meanwhile.
+func TestCallsAreFree(t *testing.T) {
+	b := place(t)
+	report := func(q string) int {
+		w := httptest.NewRecorder()
+		b.models().ServeHTTP(w, httptest.NewRequest("POST", "http://x"+round.CallPath+"?"+q, nil))
+		return w.Code
+	}
+	for _, bad := range []string{"id=1&server=other", "server=docs", "id=" + strings.Repeat("x", 201) + "&server=docs"} {
+		if code := report(bad); code != 400 {
+			t.Errorf("%.40s: %d", bad, code)
+		}
+	}
+	post(b, "start?budget=1h")
+	post(b, "go?n=1")
+	defer clockwork(b)()
+	began := b.get().Since
+	step := func(what string, run, want time.Duration, do, undo func()) {
+		t.Helper()
+		before := b.get()
+		do()
+		time.Sleep(run)
+		undo()
+		time.Sleep(300 * time.Millisecond)
+		after := b.get()
+		got := after.Calls - before.Calls
+		if got < want || got > want+want/5+40*time.Millisecond || want == 0 && got != 0 {
+			t.Errorf("%s: %s are free, want %s", what, got, want)
+		}
+		if after.Used != 0 || after.Work.Sub(*before.Work) != got || after.Free-before.Free != got || after.Since.Sub(before.Since) != got {
+			t.Errorf("%s: the times do not agree: %+v", what, after)
+		}
+	}
+	const ms = time.Millisecond
+	step("a call", 1500*ms, 1500*ms, func() { report("id=1&server=browser") }, func() { report("id=1&server=browser&ended=1") })
+	step("a short call", 90*ms, 90*ms, func() { report("id=1&server=browser") }, func() { report("id=1&server=browser&ended=1") })
+	step("a helper thinks meanwhile", 500*ms, 0, func() { b.calls.think(1); report("id=2&server=docs") }, func() { report("id=2&server=docs&ended=1"); b.calls.think(-1) })
+	step("a helper thinks for a part of it", 300*ms, 300*ms, func() { b.calls.think(1); report("id=2&server=docs"); time.Sleep(200 * ms); b.calls.think(-1) }, func() { report("id=2&server=docs&ended=1") })
+	step("two calls at once", 400*ms, 400*ms, func() { report("id=3&server=docs"); report("id=4&server=browser") }, func() { report("id=3&server=docs&ended=1"); report("id=4&server=browser&ended=1") })
+	var now round.Now
+	raw, _ := os.ReadFile(turns)
+	if json.Unmarshal(raw, &now); now.Free != b.get().Calls || !now.Since.After(began) {
+		t.Errorf("the clock reads %s", raw)
+	}
+	if all, _ := os.ReadFile(varDir + "/calls.jsonl"); strings.Count(string(all), "\n") != 12 {
+		t.Errorf("the reports: %s", all)
+	}
+	post(b, "pause")
+	if report("id=6&server=docs"); len(b.calls.open) > 0 {
+		t.Error("a call of a lead that waits")
+	}
+}
+
+// A call that never ends, or takes longer than a call may, is free for that long.
+func TestLongCalls(t *testing.T) {
+	c, at := &calls{}, time.Now()
+	c.note("1", true, at)
+	if d := c.take(at.Add(30 * time.Second)); d != 30*time.Second {
+		t.Errorf("%s at first", d)
+	}
+	c.note("2", true, at.Add(time.Minute))
+	if d := c.take(at.Add(time.Hour)); d != round.Call+30*time.Second {
+		t.Errorf("%s in all", d)
+	}
+	if d := c.take(at.Add(2 * time.Hour)); d != 0 || len(c.open) != 0 {
+		t.Errorf("%s afterwards", d)
+	}
+}

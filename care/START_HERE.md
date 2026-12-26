@@ -22,7 +22,8 @@ should know in every session.
 ## What you may do
 
 - Work alone or with your own subagents.
-- Use the `browser` and `docs` MCP servers, which every contestant has.
+- Use the `browser` and `docs` MCP servers, which every contestant has. Waiting for them
+  costs none of your 4 hours. Do not add other MCP servers.
 - Search the web, read public code and documentation, and use libraries.
 - Install what your language's package manager offers.
 - Use JavaScript or TypeScript for a graphical front end and for serving it,

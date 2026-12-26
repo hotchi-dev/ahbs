@@ -34,6 +34,7 @@ const (
 	Grace      = 2 * time.Minute  // from the end of a turn's time until everything in it is ended
 	Judging    = 45 * time.Minute // how long the judges may take
 	MostJudges = 3                // that fit into it, one after the other
+	Call       = 2 * time.Minute  // the most of one call to an MCP server that is not work
 	Silence    = 10 * time.Minute // how long a turn goes on only because of a command in the background
 )
 

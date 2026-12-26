@@ -34,8 +34,9 @@ Change a number there and here together.
 - Public research is allowed. Private repositories, other sessions, earlier
   results and hidden checks are not.
 - The guides in [`skills/`](skills/README.md) are available to everyone.
-- Every session has the same MCP servers, a browser and library documentation, and
-  no others. T3 Code's own tools are switched off.
+- Every session has two MCP servers, `browser` and `docs`, and may not add others.
+  T3 Code's own tools are switched off. The tools of your harness, the command line,
+  public websites and libraries are all allowed.
 - The organiser may add private templates. Every session of the round gets the
   same ones.
 - Nobody answers questions during a run. If a provider error stops the lead, it
@@ -50,7 +51,7 @@ what they do and at which reasoning level. It may not use another provider.
 |---|---|
 | Opus, Sonnet | Opus, Sonnet, Haiku |
 | Astra | Astra, Sol, Terra, Luna |
-| Neon | Neon, Hydrogen |
+| Neon | Neon, Hydrogen, Gemini 3.8 Flash |
 
 ## Time
 
@@ -67,6 +68,9 @@ A session gets five turns, each with its own prompt:
 - **The budget is 4 hours of work,** helpers included. The time between the end
   of a turn and the next one is not counted. Time saved in one turn can be used
   in a later one. The last two turns live from what was saved.
+- **Time in the browser and the docs is free.** While a call to one of the two MCP
+  servers runs and none of your models is at work, the budget stands still, for two
+  minutes a call at most. What a model does between two calls is work.
 - **A turn may run over** the time of the next one. That uses up budget. The next
   turn comes as soon as the lead stops, and it always comes. Turns cannot be
   skipped or brought forward.
