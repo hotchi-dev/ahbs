@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs a command in the VM of this container.
+exec ssh -i /session/key -p 2222 -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  -o LogLevel=ERROR -o ServerAliveInterval=20 root@127.0.0.1 "$@"

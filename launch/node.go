@@ -1,0 +1,451 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hotchi-dev/ahbs/internal/round"
+)
+
+// host runs commands on a node.
+type host struct {
+	round.Node
+	l *launcher
+}
+
+func quote(args []string) string {
+	q := make([]string, len(args))
+	for i, a := range args {
+		q[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return strings.Join(q, " ")
+}
+
+// over runs argv on another computer. A login over SSH often lacks the
+// folders Homebrew and others install to.
+func over(ctx context.Context, ssh string, argv []string) *exec.Cmd {
+	c := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", ssh,
+		"PATH=$PATH:/opt/homebrew/bin:/usr/local/bin; exec "+quote(argv))
+	c.WaitDelay = 5 * time.Second
+	return c
+}
+
+func (h host) command(ctx context.Context, argv ...string) *exec.Cmd {
+	if h.SSH != "" {
+		return over(ctx, h.SSH, argv)
+	}
+	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	c.WaitDelay = 5 * time.Second
+	return c
+}
+
+func output(c *exec.Cmd) (string, error) {
+	var out, errs bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errs
+	err := c.Run()
+	if err != nil {
+		err = fmt.Errorf("%w: %s", err, tail(errs.String()+out.String(), 600))
+	}
+	return strings.TrimSpace(out.String()), err
+}
+
+func tail(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		s = "…" + s[len(s)-n:]
+	}
+	return s
+}
+
+var locks sync.Map
+
+// lock holds a named lock until the returned function runs.
+func lock(name string) func() {
+	m, _ := locks.LoadOrStore(name, new(sync.Mutex))
+	m.(*sync.Mutex).Lock()
+	return m.(*sync.Mutex).Unlock
+}
+
+type tagged struct{ arch, tag string }
+
+func (h host) arch(ctx context.Context) (string, error) {
+	out, err := output(h.command(ctx, "uname", "-m"))
+	switch out {
+	case "x86_64":
+		return "amd64", err
+	case "aarch64", "arm64":
+		return "arm64", err
+	}
+	return "", errors.Join(err, fmt.Errorf("no sandbox image for %q", out))
+}
+
+// tag names the image this node needs right now.
+func (h host) tag(ctx context.Context) (string, error) {
+	defer lock("tag " + h.Name)()
+	if v, ok := locks.Load("tag of " + h.Name); ok {
+		return v.(tagged).tag, nil
+	}
+	arch, err := h.arch(ctx)
+	if err != nil {
+		return "", err
+	}
+	_, tag, _, err := h.l.buildContext(ctx, arch)
+	if err == nil {
+		locks.Store("tag of "+h.Name, tagged{arch, tag})
+	}
+	return tag, err
+}
+
+func (h host) engine() string {
+	if h.Engine == "" {
+		return "docker"
+	}
+	return h.Engine
+}
+
+func (h host) colima() bool { return h.Engine == "colima" }
+func (h host) vm() bool     { return h.Sandbox == "vm" && !h.colima() }
+
+// place is where a session or a base disk lives: a folder on the node's SSD
+// when the config names one, else a volume of the container engine.
+func (h host) place(name string) string {
+	if h.Disk != "" {
+		return h.Disk + "/ahbs/" + name
+	}
+	return "ahbs-" + name
+}
+
+func (h host) makePlace(ctx context.Context, name string, sub ...string) error {
+	if h.Disk == "" {
+		return nil
+	}
+	args := []string{"mkdir", "-p", h.place(name)}
+	for _, s := range sub {
+		args = append(args, h.place(name)+"/"+s)
+	}
+	_, err := output(h.command(ctx, args...))
+	return err
+}
+
+func (h host) dropPlace(ctx context.Context, name, tag string) error {
+	if h.Disk == "" {
+		_, err := output(h.command(ctx, h.engine(), "volume", "rm", "-f", h.place(name)))
+		return err
+	}
+	if _, err := output(h.command(ctx, "mkdir", "-p", h.Disk+"/ahbs")); err != nil {
+		return err
+	}
+	// Its files belong to users that exist only inside the containers.
+	_, err := output(h.command(ctx, h.engine(), "run", "--rm", "--network", "none", "-v", h.Disk+"/ahbs:/d", "--entrypoint", "rm", h.anyImage(tag), "-rf", "/d/"+name))
+	return err
+}
+
+func (h host) anyImage(tag string) string {
+	if h.vm() {
+		return repo + "vmhost:" + tag
+	}
+	return repo + "sandbox:" + tag
+}
+
+const macImages = "$HOME/.cache/ahbs"
+
+func (h host) hasImage(ctx context.Context, tag string) bool {
+	ok := func(argv ...string) bool { return h.command(ctx, argv...).Run() == nil }
+	switch {
+	case h.colima():
+		return ok("sh", "-c", "test -f "+macImages+"/"+tag+".tar")
+	case h.vm():
+		return ok(h.engine(), "image", "inspect", repo+"vmhost:"+tag) &&
+			ok(h.engine(), "run", "--rm", "--network", "none", "-v", h.place("base-"+tag)+":/base:ro", "--entrypoint", "test", repo+"vmhost:"+tag, "-f", "/base/root.qcow2")
+	case h.Sandbox == "pod":
+		out, err := output(h.command(ctx, "k3s", "ctr", "images", "ls", "-q", "name=="+repo+"sandbox:"+tag))
+		return err == nil && out != ""
+	}
+	return ok(h.engine(), "image", "inspect", repo+"sandbox:"+tag)
+}
+
+// putImage builds where the architecture matches, preferring this computer,
+// and copies the result to the node.
+func (h host) putImage(ctx context.Context, tag string) error {
+	v, _ := locks.Load("tag of " + h.Name)
+	arch := v.(tagged).arch
+	if h.colima() {
+		return h.putMacImage(ctx, tag, arch)
+	}
+	here := host{round.Node{Name: "here"}, h.l}
+	if a, err := here.arch(ctx); err != nil || a != arch {
+		return fmt.Errorf("build the %s image on a computer of that kind: run launch there", arch)
+	}
+	targets := []string{"sandbox"}
+	if h.vm() {
+		targets = []string{"vm", "vmhost"}
+	}
+	for _, t := range targets {
+		if err := h.l.build(ctx, here, []string{"docker"}, t, tag, arch); err != nil {
+			return err
+		}
+		save := here.command(ctx, "docker", "save", repo+t+":"+tag)
+		switch {
+		case h.Sandbox == "pod":
+			if err := send(save, h.command(ctx, "k3s", "ctr", "images", "import", "-")); err != nil {
+				return err
+			}
+		case h.SSH != "" || h.engine() != "docker":
+			if err := send(save, h.command(ctx, h.engine(), "load")); err != nil {
+				return err
+			}
+		}
+	}
+	if !h.vm() {
+		return nil
+	}
+	if err := h.makePlace(ctx, "base-"+tag); err != nil {
+		return err
+	}
+	id, err := output(h.command(ctx, h.engine(), "create", "--entrypoint", "true", repo+"vm:"+tag))
+	if err != nil {
+		return err
+	}
+	defer h.command(ctx, h.engine(), "rm", id).Run()
+	return send(h.command(ctx, h.engine(), "export", id), h.command(ctx, h.engine(), "run", "--rm", "-i", "--network", "none",
+		"-v", h.place("base-"+tag)+":/base", "--entrypoint", "vm-disk", repo+"vmhost:"+tag, strconv.Itoa(h.l.DiskGiB)+"G"))
+}
+
+// colimaStart starts a VM of its own and leaves the Mac's current Docker
+// context alone.
+func (h host) colimaStart(ctx context.Context, profile string) error {
+	_, err := output(h.command(ctx, "colima", "start", profile, "--activate=false", "--runtime", "docker", "--vm-type", "vz", "--mount", "none",
+		"--cpu", strconv.Itoa(h.l.CPUs), "--memory", strconv.Itoa(h.l.MemoryGiB), "--disk", strconv.Itoa(h.l.DiskGiB)))
+	return err
+}
+
+func (h host) putMacImage(ctx context.Context, tag, arch string) error {
+	if err := h.colimaStart(ctx, "ahbs-build"); err != nil {
+		return err
+	}
+	defer h.command(context.WithoutCancel(ctx), "colima", "delete", "-f", "--data", "ahbs-build").Run()
+	docker := []string{"docker", "--context", "colima-ahbs-build"}
+	if err := h.l.build(ctx, h, docker, "sandbox", tag, arch); err != nil {
+		return err
+	}
+	_, err := output(h.command(ctx, "sh", "-c", "mkdir -p "+macImages+" && cd "+macImages+" && docker --context colima-ahbs-build save -o "+tag+".part "+repo+"sandbox:"+tag+" && mv "+tag+".part "+tag+".tar"))
+	return err
+}
+
+// sandbox is one session's machine.
+type sandbox struct {
+	host
+	id, tag string
+}
+
+func (s sandbox) name() string    { return "ahbs-" + s.id }
+func (s sandbox) profile() string { return "ahbs-" + s.id }
+
+// docker is the engine command for this sandbox.
+func (s sandbox) docker(args ...string) []string {
+	if s.colima() {
+		return append([]string{"docker", "--context", "colima-" + s.profile()}, args...)
+	}
+	return append([]string{s.engine()}, args...)
+}
+
+func (s sandbox) kubectl(ctx context.Context, args ...string) *exec.Cmd {
+	argv := append(append([]string{}, s.Kubectl...), "-n", "ahbs")
+	if argv[0] == "ssh" && len(argv) > 2 { // everything after the host goes through its shell
+		return over(ctx, argv[1], append(argv[2:], args...))
+	}
+	argv = append(argv, args...)
+	return exec.CommandContext(ctx, argv[0], argv[1:]...)
+}
+
+// exec prepares a command that runs as root inside the sandbox.
+func (s sandbox) exec(ctx context.Context, argv ...string) *exec.Cmd {
+	switch {
+	case s.Sandbox == "pod":
+		return s.kubectl(ctx, append([]string{"exec", "-i", s.name(), "--"}, argv...)...)
+	case s.vm():
+		return s.command(ctx, s.docker("exec", "-i", s.name(), "vm-ssh", quote(argv))...)
+	}
+	return s.command(ctx, s.docker(append([]string{"exec", "-i", s.name()}, argv...)...)...)
+}
+
+const boxBin = "/opt/ahbs/box"
+
+// agent prepares a command that runs as the agent.
+func (s sandbox) agent(ctx context.Context, argv ...string) *exec.Cmd {
+	return s.exec(ctx, append([]string{boxBin, "as"}, argv...)...)
+}
+
+// caps are the only privileges box needs to run things as another user.
+const caps = "CHOWN,DAC_OVERRIDE,FOWNER,KILL,SETGID,SETUID"
+
+func (s sandbox) create(ctx context.Context) error {
+	r := s.l.Round
+	run := []string{"run", "-d", "--name", s.name(), "--label", "ahbs=" + s.id, "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
+	var err error
+	switch {
+	case s.Sandbox == "pod":
+		c := s.kubectl(ctx, "create", "-f", "-")
+		c.Stdin = bytes.NewReader(s.pod())
+		_, err = output(c)
+		return err
+	case s.vm():
+		if err := s.makePlace(ctx, s.id); err != nil {
+			return err
+		}
+		run = append(run, "--device", "/dev/kvm", "-e", "CPUS="+strconv.Itoa(r.CPUs), "-e", "MEMORY_MIB="+strconv.Itoa(r.MemoryGiB*1024),
+			"-v", s.place("base-"+s.tag)+":/base:ro", "-v", s.place(s.id)+":/session", repo+"vmhost:"+s.tag)
+		_, err = output(s.command(ctx, s.docker(run...)...))
+		return err
+	}
+	memory := r.MemoryGiB * 1024
+	if s.colima() {
+		if err := s.colimaStart(ctx, s.profile()); err != nil {
+			return err
+		}
+		if _, err := output(s.command(ctx, "sh", "-c", "docker --context colima-"+s.profile()+" load -i "+macImages+"/"+s.tag+".tar")); err != nil {
+			return err
+		}
+		memory -= 512 // the VM itself needs some of its share
+	} else if s.Disk != "" {
+		if err := s.makePlace(ctx, s.id, "work", "home", "tmp"); err != nil {
+			return err
+		}
+		for _, m := range []string{"work:/work", "home:/home/agent", "tmp:/tmp"} {
+			run = append(run, "-v", s.place(s.id)+"/"+m)
+		}
+	}
+	for c := range strings.SplitSeq(caps, ",") {
+		run = append(run, "--cap-add", c)
+	}
+	mem := strconv.Itoa(memory) + "m"
+	run = append(run, "--cpus", strconv.Itoa(r.CPUs), "--memory", mem, "--memory-swap", mem, "--pids-limit", "8192", "--shm-size", "1g", "-e", "AHBS_WEB=pipe", repo+"sandbox:"+s.tag)
+	_, err = output(s.command(ctx, s.docker(run...)...))
+	return err
+}
+
+// pod is the manifest for a cluster. The namespace, its limits and its
+// network rules are in nodes/k3s.yaml.
+func (s sandbox) pod() []byte {
+	type m = map[string]any
+	node := s.KubeNode
+	if node == "" {
+		node = s.Name
+	}
+	gib := func(n int) string { return strconv.Itoa(n) + "Gi" }
+	b, _ := json.Marshal(m{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": m{"name": s.name(), "labels": m{"app": "ahbs"}},
+		"spec": m{
+			"nodeSelector": m{"kubernetes.io/hostname": node}, "tolerations": []m{{"operator": "Exists", "effect": "NoSchedule"}},
+			"priorityClassName": "ahbs-run", "restartPolicy": "Never", "automountServiceAccountToken": false, "enableServiceLinks": false,
+			"activeDeadlineSeconds": (s.l.Hours + 1) * 3600, "terminationGracePeriodSeconds": 10,
+			"containers": []m{{
+				"name": "sandbox", "image": repo + "sandbox:" + s.tag, "imagePullPolicy": "Never",
+				"resources": m{
+					"requests": m{"cpu": "1", "memory": "5Gi"},
+					"limits":   m{"cpu": strconv.Itoa(s.l.CPUs), "memory": gib(s.l.MemoryGiB), "ephemeral-storage": gib(s.l.DiskGiB)}},
+				"securityContext": m{"allowPrivilegeEscalation": false, "capabilities": m{"drop": []string{"ALL"}, "add": strings.Split(caps, ",")}},
+				"env":             []m{{"name": "AHBS_WEB", "value": "pipe"}},
+				"volumeMounts":    []m{{"name": "shm", "mountPath": "/dev/shm"}},
+			}},
+			"volumes": []m{{"name": "shm", "emptyDir": m{"medium": "Memory", "sizeLimit": "1Gi"}}},
+		},
+	})
+	return b
+}
+
+// ready waits until box answers.
+func (s sandbox) ready(ctx context.Context) error {
+	ctx, stop := context.WithTimeout(ctx, 3*time.Minute)
+	defer stop()
+	for {
+		_, err := s.status(ctx)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			log, _ := output(s.command(context.WithoutCancel(ctx), s.docker("logs", "--tail", "15", s.name())...))
+			return fmt.Errorf("the sandbox does not answer: %w\n%s", err, log)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// remove deletes the sandbox and its disk. Only call it once what matters is
+// saved.
+func (s sandbox) remove(ctx context.Context) error {
+	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	defer stop()
+	switch {
+	case s.Sandbox == "pod":
+		_, err := output(s.kubectl(ctx, "delete", "pod", s.name(), "--ignore-not-found"))
+		return err
+	case s.colima():
+		_, err := output(s.command(ctx, "colima", "delete", "-f", "--data", s.profile()))
+		return err
+	}
+	_, err := output(s.command(ctx, s.docker("rm", "-f", "-v", s.name())...))
+	if err == nil && (s.vm() || s.Disk != "") {
+		err = s.dropPlace(ctx, s.id, s.tag)
+	}
+	return err
+}
+
+// boxState mirrors what box prints.
+type boxState struct {
+	T3, Stopped, Linked bool
+	Started, Draft, End *time.Time
+	Copied, Errors      []string
+	T3Exits             int
+}
+
+func (s sandbox) ctl(ctx context.Context, path string) (st boxState, err error) {
+	out, err := output(s.exec(ctx, boxBin, "ctl", path))
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &st)
+	}
+	return st, err
+}
+
+func (s sandbox) status(ctx context.Context) (boxState, error) {
+	ctx, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	return s.ctl(ctx, "status")
+}
+
+// fetch saves a command's output as a file. A partial file never gets the
+// final name.
+func (s sandbox) fetch(ctx context.Context, dst string, argv ...string) error {
+	f, err := os.OpenFile(dst+".part", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	c := s.exec(ctx, argv...)
+	var errs bytes.Buffer
+	c.Stdout, c.Stderr = f, &errs
+	if err := errors.Join(c.Run(), f.Close()); err != nil {
+		os.Remove(dst + ".part")
+		return fmt.Errorf("%s: %w: %s", filepath.Base(dst), err, tail(errs.String(), 300))
+	}
+	return os.Rename(dst+".part", dst)
+}
+
+func (s sandbox) write(ctx context.Context, r io.Reader, argv ...string) error {
+	c := s.exec(ctx, argv...)
+	c.Stdin = r
+	_, err := output(c)
+	return err
+}

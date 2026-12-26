@@ -72,7 +72,7 @@ func TestCodex(t *testing.T) {
 			codexCount(1000, 0, 10)+codexCount(1000, 0, 10)+ // repeated, not a new call
 			codexCount(301000, 200000, 110)) // a 300k prompt pays the long rate
 	put(t, filepath.Join(home, ".codex/archived_sessions/help.jsonl"),
-		`{"type":"session_meta","payload":{"source":{"subagent":{"thread_spawn":{}}}}}`+"\n"+`{"type":"turn_context","payload":{"model":"gpt-6-luna"}}`+"\n"+codexCount(500, 0, 5))
+		`{"type":"session_meta","payload":{"source":{"subagent":{"thread_spawn":{}}}}}`+"\n"+`{"type":"session_meta","payload":{"source":"cli","thread_source":"user"}}`+"\n"+`{"type":"turn_context","payload":{"model":"gpt-6-luna"}}`+"\n"+codexCount(500, 0, 5))
 	r, all := read(t, home)
 	if r.Sessions != 2 || r.Helpers != 1 || all.Calls != 3 || all.Input() != 301500 || all.Output != 115 || all.Helper.Output != 5 {
 		t.Errorf("%+v %+v", r, all)

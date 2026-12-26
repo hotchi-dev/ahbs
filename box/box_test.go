@@ -1,0 +1,278 @@
+package main
+
+import (
+	"archive/tar"
+	"bufio"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hotchi-dev/ahbs/internal/pipe"
+)
+
+// place points box at folders of the test.
+func place(t *testing.T) *box {
+	t.Helper()
+	d := t.TempDir()
+	runDir, varDir, home, work, cgroup = d+"/run", d+"/var", d+"/home", d+"/work/project", d+"/cgroup"
+	for _, p := range []string{runDir, varDir, home, work, cgroup} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &box{up: make(chan struct{})}
+}
+
+func put(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// launcher connects to box the way launch does and answers with its name.
+func launcher(t *testing.T, name string) (drop func()) {
+	t.Helper()
+	c, err := net.Dial("unix", filepath.Join(runDir, "pipe.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	go pipe.Serve(ctx, pipe.New(c, c, func() { c.Close() }), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "web" {
+			if r.URL.Path != "/ok.test:443" {
+				http.Error(w, "not allowed", http.StatusForbidden)
+				return
+			}
+			out := http.NewResponseController(w)
+			out.Flush()
+			for in := bufio.NewScanner(r.Body); in.Scan(); out.Flush() {
+				fmt.Fprintf(w, "echo %s\n", in.Text())
+			}
+			return
+		}
+		fmt.Fprint(w, name, " ", r.Host, r.URL.Path)
+	}))
+	return stop
+}
+
+func start(t *testing.T, b *box) (models, web *httptest.Server) {
+	t.Helper()
+	l, err := net.Listen("unix", filepath.Join(runDir, "pipe.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go b.accept(l)
+	models, web = httptest.NewServer(b.models()), httptest.NewServer(http.HandlerFunc(b.connect))
+	t.Cleanup(func() { l.Close(); models.Close(); web.Close() })
+	return
+}
+
+func get(t *testing.T, url string) string {
+	t.Helper()
+	r, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	b, _ := io.ReadAll(r.Body)
+	return string(b)
+}
+
+// When the launcher restarts, requests wait for the new one.
+func TestRequestsSurviveALauncherRestart(t *testing.T) {
+	b := place(t)
+	models, _ := start(t, b)
+	drop := launcher(t, "first")
+	if s := get(t, models.URL+"/v1/models"); s != "first models/v1/models" {
+		t.Fatalf("got %q", s)
+	}
+	drop()
+	for end := time.Now().Add(3 * time.Second); b.get().Linked; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the loss was not noticed")
+		}
+	}
+	got := make(chan string)
+	go func() { got <- get(t, models.URL+"/x") }()
+	select {
+	case s := <-got:
+		t.Fatalf("answered %q without a launcher", s)
+	case <-time.After(100 * time.Millisecond):
+	}
+	launcher(t, "second")
+	select {
+	case s := <-got:
+		if s != "second models/x" {
+			t.Errorf("got %q", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("the request never went through")
+	}
+}
+
+func TestWebProxy(t *testing.T) {
+	b := place(t)
+	_, web := start(t, b)
+	launcher(t, "l")
+	ask := func(host string) (net.Conn, *bufio.Reader, *http.Response) {
+		c, err := net.Dial("tcp", web.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(3 * time.Second))
+		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %[1]s\r\n\r\n", host)
+		in := bufio.NewReader(c)
+		r, err := http.ReadResponse(in, &http.Request{Method: "CONNECT"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, in, r
+	}
+	c, in, r := ask("ok.test:443")
+	if r.StatusCode != 200 {
+		t.Fatal(r.Status)
+	}
+	for _, w := range []string{"one", "two"} {
+		fmt.Fprintln(c, w)
+		if s, err := in.ReadString('\n'); s != "echo "+w+"\n" {
+			t.Fatalf("sent %s, got %q %v", w, s, err)
+		}
+	}
+	c.Close()
+	if _, _, r := ask("home.test:443"); r.StatusCode != 403 {
+		t.Errorf("a refused host gave %s", r.Status)
+	}
+	if r, err := http.Get(web.URL); err != nil || r.StatusCode != 403 {
+		t.Errorf("plain http: %v %v", r, err)
+	}
+}
+
+func names(t *testing.T, path string) map[string]string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]string{}
+	for r := tar.NewReader(z); ; {
+		h, err := r.Next()
+		if err != nil {
+			return m
+		}
+		b, _ := io.ReadAll(r)
+		m[h.Name] = string(b)
+	}
+}
+
+func post(b *box, path string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	b.control(w, httptest.NewRequest("POST", "http://box/"+path, nil))
+	return w
+}
+
+// The draft and the entry are what was there at those moments, once each.
+func TestDraftAndEntry(t *testing.T) {
+	b := place(t)
+	put(t, work+"/main.go", "v1")
+	put(t, work+"/web/node_modules/x/index.js", "big")
+	put(t, work+"/target/debug/app", "big")
+	put(t, work+"/targets.txt", "kept")
+	for _, bad := range []string{"start", "start?draft=2s&end=1s", "start?draft=x&end=1s"} {
+		if w := post(b, bad); w.Code != 400 {
+			t.Errorf("%s: %d", bad, w.Code)
+		}
+	}
+	if w := post(b, "start?draft=700ms&end=2s"); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := post(b, "start?draft=1h&end=2h"); w.Code != 409 {
+		t.Errorf("a second start: %d", w.Code)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go b.times(ctx)
+	wait := func(n string) {
+		for end := time.Now().Add(5 * time.Second); !slices.Contains(b.get().Copied, n); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("no %s", n)
+			}
+		}
+	}
+	wait("draft")
+	put(t, work+"/main.go", "v2")
+	wait("entry")
+	put(t, work+"/main.go", "too late")
+	time.Sleep(600 * time.Millisecond)
+	draft, entry := names(t, varDir+"/draft.tar.gz"), names(t, varDir+"/entry.tar.gz")
+	if draft["project/main.go"] != "v1" || entry["project/main.go"] != "v2" || entry["project/targets.txt"] != "kept" {
+		t.Errorf("draft %v\nentry %v", draft, entry)
+	}
+	for n := range entry {
+		if strings.Contains(n, "node_modules") || strings.Contains(n, "/target/") {
+			t.Errorf("%s was copied", n)
+		}
+	}
+	if s := b.get(); s.Stopped || len(s.Errors) > 0 || len(s.Copied) != 2 {
+		t.Errorf("%+v", s)
+	}
+	if w := post(b, "finish"); w.Code != 200 || !b.get().Stopped || len(b.get().Copied) != 2 {
+		t.Errorf("finish: %d %+v", w.Code, b.get())
+	}
+	// A restarted box must not start the clock again.
+	raw, _ := os.ReadFile(varDir + "/state.json")
+	var again State
+	if err := json.Unmarshal(raw, &again); err != nil || again.Started == nil || !again.Stopped {
+		t.Errorf("saved state %s %v", raw, err)
+	}
+}
+
+func TestSample(t *testing.T) {
+	place(t)
+	put(t, cgroup+"/cpu.stat", "usage_usec 1500\nuser_usec 1\n")
+	put(t, cgroup+"/memory.current", "10\n")
+	put(t, cgroup+"/memory.peak", "20\n")
+	put(t, cgroup+"/memory.events", "low 0\noom 5\noom_kill 3\n")
+	s, err := sample()
+	if err != nil || s.CPUUsec != 1500 || s.MemoryBytes != 10 || s.PeakBytes != 20 || s.OOMKills != 3 {
+		t.Errorf("%+v %v", s, err)
+	}
+	os.Remove(cgroup + "/memory.peak")
+	if _, err := sample(); err == nil {
+		t.Error("a missing reading was not reported")
+	}
+}
+
+// The agent's environment must lead web tools to the proxy and nothing else.
+func TestEnvironment(t *testing.T) {
+	t.Setenv("AHBS_WEB", "pipe")
+	t.Setenv("SOME_SECRET", "x")
+	e := strings.Join(environment(), "\n")
+	if !strings.Contains(e, "HTTPS_PROXY=http://127.0.0.1:8318") || strings.Contains(e, "SOME_SECRET") {
+		t.Error(e)
+	}
+	t.Setenv("AHBS_WEB", "")
+	if strings.Contains(strings.Join(environment(), "\n"), "HTTPS_PROXY") {
+		t.Error("a proxy without a pipe")
+	}
+}

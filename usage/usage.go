@@ -209,7 +209,7 @@ func (b *book) codex(path string) {
 		Reasoning int64 `json:"reasoning_output_tokens"`
 	}
 	var prev counter
-	model, helper, any := "", false, false
+	model, helper, any, headed := "", false, false, false
 	err := lines(path, func(l []byte) error {
 		var v struct {
 			Type    string
@@ -227,7 +227,8 @@ func (b *book) codex(path string) {
 			return err
 		}
 		switch {
-		case v.Type == "session_meta":
+		case v.Type == "session_meta" && !headed: // a helper's file repeats its parent's header after its own
+			headed = true
 			helper = v.Payload.ThreadSource == "subagent" || bytes.Contains(v.Payload.Source, []byte(`"subagent"`))
 		case v.Type == "turn_context":
 			model = v.Payload.Model
