@@ -91,6 +91,21 @@ func (c *clock) sent(t *testing.T, turn int, since, free time.Duration) {
 	put(t, c.turns, string(b))
 }
 
+// At a higher pace the clock goes by the shorter times.
+func TestPace(t *testing.T) {
+	c, at := fixture(t)
+	b, _ := json.Marshal(round.Now{Turn: 1, Since: begin, Pace: 8})
+	put(t, c.turns, string(b))
+	at(time.Minute)
+	if s := c.ask(t, "claude", turn); !strings.Contains(s, "Plan, next turn in 2m. Budget: 1m used, 29m left.") {
+		t.Error(s)
+	}
+	at(31 * time.Minute)
+	if s := c.ask(t, "claude", `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`); !strings.Contains(s, "The budget of 30m was used up") {
+		t.Error(s)
+	}
+}
+
 func TestTurnsAndBudget(t *testing.T) {
 	c, at := fixture(t)
 	const m = time.Minute
@@ -215,6 +230,30 @@ func TestMostTurnsAreShort(t *testing.T) {
 	}
 }
 
+// Libraries that an entry carries along are not its own work.
+func TestBundledCodeDoesNotCount(t *testing.T) {
+	c, _ := fixture(t)
+	s, _ := c.state()
+	before, err := measure(s.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(s.Project, "vendor/cc/src/lib.rs"), "fn a() {}\nfn b() {}\n")
+	put(t, filepath.Join(s.Project, "src/vendors.rs"), "fn own() {}\n")
+	after, err := measure(s.Project)
+	if err != nil || after.Lines != before.Lines+1 || after.Languages["rust"] != 1 {
+		t.Errorf("%v: %+v, before %+v", err, after, before)
+	}
+}
+
+func TestTestFilesAreToldByName(t *testing.T) {
+	for name, want := range map[string]bool{"a_test.go": true, "tests/x.rs": true, "src/x.test.ts": true, "test_a.py": true, "pkg/tests.rs": true, "src/latest.go": false, "contest/a.go": false, "attest.py": false, "src/world.rs": false} {
+		if tests.MatchString(name) != want {
+			t.Errorf("%s holds tests: %t", name, !want)
+		}
+	}
+}
+
 func TestApp(t *testing.T) {
 	c, _ := fixture(t)
 	exit, err := c.app([]string{"python3", "-c", "import time\nb=bytearray(60<<20)\nt=time.process_time()\nwhile time.process_time()-t<0.3: pass\nraise SystemExit(3)"})
@@ -227,6 +266,14 @@ func TestApp(t *testing.T) {
 	}
 	if a.CPU < 0.3 || a.CPU > 3 || a.Seconds < 0.3 {
 		t.Errorf("0.3 s of work measured %.2f s CPU in %.2f s", a.CPU, a.Seconds)
+	}
+	files, _ := filepath.Glob(c.path("app/*.csv"))
+	if len(files) != 1 {
+		t.Fatal("no record of the memory over time:", files)
+	}
+	b, _ := os.ReadFile(files[0])
+	if l := strings.Split(strings.TrimSpace(string(b)), "\n"); len(l) < 3 || number(strings.Split(l[len(l)-1], ",")[1]) < 60<<20 {
+		t.Errorf("the 60 MiB are not in the record: %s", b)
 	}
 	if exit, _ := c.app([]string{"/no/such/program"}); exit != 127 {
 		t.Error("a missing program exited", exit)

@@ -35,6 +35,15 @@ PDF before sharing it.
 
 ## 2. Collect
 
+After a round run by `launch`, everything is on the organiser's computer:
+
+```sh
+bin/launch scores        # writes entries.csv, scores.csv, cells.csv and usage/ to results/
+$S round results DIR     # writes DIR/runs.csv from them
+```
+
+Runs from elsewhere go in by hand:
+
 ```sh
 $S peaks HOST ROOT DIR                        # container traces, read over SSH
 $S collect DIR ENTRIES SCORES CELLS [USAGE]   # writes DIR/runs.csv
@@ -53,6 +62,8 @@ $S collect DIR ENTRIES SCORES CELLS [USAGE]   # writes DIR/runs.csv
 - `USAGE` is a folder of `<slot>.json` files, required for `model`. Copy each
   session's `metered.json` there. The launcher counted it. `usage.json` is the
   harness's own count, which the agent could have edited.
+- `rss` and `app_s` may be empty when an entry did not get far enough. The PDF shows a
+  dash and leaves it out of averages.
 - With several runs per combination, add a `repeat` column to `ENTRIES` and end
   each `cell_id` with `/<repeat>`. Add `app_s` when app speed was measured.
 - Add a `machine` column when runs were spread out. A set of models split over

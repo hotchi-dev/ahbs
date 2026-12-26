@@ -15,6 +15,7 @@ spreads the sessions over as many computers as you have.
 | [`launch/`](launch/main.go) | runs the sessions and saves what they made |
 | [`image/`](image/Containerfile), [`box/`](box/main.go) | the sandbox, and the program that looks after it from inside |
 | [`lab/`](tasks/infra/LAB.md) | four Linux distributions as micro VMs inside a sandbox, with cables to cut and clocks to move |
+| [`judge/`](judge/draft.md) | what the AI judges are told about drafts and entries |
 | [`clock/`](clock/main.go) | tells each agent the time, its budget and its resource use on every turn |
 | [`usage/`](usage/usage.go) | counts tokens and prices them at API rates |
 | [`nodes/`](nodes/k3s.yaml) | limits for nodes that are Kubernetes clusters |
@@ -54,6 +55,8 @@ every `*.local.json` and `*.local.yaml` file, `.env` and `results/`.
 | `models.url` | a service with the Anthropic, OpenAI and Gemini APIs, such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) |
 | `models.key_file` | file with its key, as plain text or JSON with `apiKey` |
 | `deny_hosts` | web hosts sessions may not reach, subdomains included, and addresses such as `192.0.2.7` or `192.0.2.0/24`. A name does not cover other names of the same server, so add its address if nothing else shares it |
+| `judges.models` | the AI judges, Claude or GPT models. They judge one after the other and are the same for every session |
+| `judges.checks` | your own checks, a folder with one folder for each task and a program `run` in it. See below |
 | `templates` | private files from your own Git checkouts, which every session may read |
 
 A set is one task, language and run, built by every model. It never spans two
@@ -99,6 +102,15 @@ sends them. When the third ends, it saves the draft for the judges, says where i
 is and waits up to 45 minutes for their notes. So a session can take longer than
 its budget: about five hours if the lead uses all of it.
 
+**Try a round out first.** `-pace 8` divides every time by 8: five turns and a
+budget of 30 minutes, with the same sandboxes, judges and checks. The lead is told.
+Give it a folder of its own with `-results results/mock`, first for `launch image`
+and then for every other command, so that it is never mixed
+with the real sessions.
+
+With `judges` in the config the launcher has each draft judged itself, in the
+sandbox of its waiting session. Your own notes go first if you hand in some.
+
 While a wave runs:
 
 | Command | What it does |
@@ -106,6 +118,50 @@ While a wave runs:
 | `launch open ID` | shows a session's T3 Code in your browser. The contestant could change that page, so only look |
 | `launch feedback ID FILE` | hands over the judges' notes on the draft, which start the fourth turn |
 | `launch finish ID` | ends a session early and saves it |
+
+### Judging what is finished
+
+```sh
+bin/launch judge -wave 1 -yes         # or -only ID,ID, and -draft for the drafts
+```
+
+Each entry gets a fresh sandbox on the node that built it, one after the other.
+First your checks run, then each AI judge gets a new copy. What they say is saved
+in `judged-TIME/` next to the entry. A session's own pace
+shortens this too, unless `-pace` says otherwise.
+
+`launch scores` then writes the tables for the PDF to `results/`: `entries.csv`,
+`scores.csv`, `cells.csv` and `usage/`. `ratings.csv` has every single score and
+`measured.csv` everything the checks measured, such as memory for each size of world.
+
+`run` from your checks is started in the project as a user of its own, with `draft`
+or `entry`, the language and the seconds it has as arguments. It prints one line of JSON for each check:
+
+```json
+{"check": "a machine loses power", "ok": false, "saw": "3 of 40 sessions stopped"}
+```
+
+A line may have `measured`, an object of names and numbers. `app_mib` and `app_s`
+go into the tables. Whatever the checks put into `/judge/home/keep` is saved with the
+result, for example memory over time, so that it can be read another way later.
+
+A folder `given` next to `run` is for the AI judges. They find it at
+`/judge/home/given/`: for example a real world save to open.
+
+The name of a check for extra credit begins with `extra: `. It is in the letter and in
+the tables, but does not decide whether an entry is finished.
+
+Leave `ok` out when a check could not be tried. For a draft it has 15 minutes, for
+an entry an hour. The contestant reads these lines, so they must not say what the
+check does beyond its name. Do not publish the checks.
+
+**What this cannot rule out.** An entry runs as the same user as its judges, because
+they have to use it. It could read what they have there, call their models or change
+their files. The rules forbid it, `launch` names every file of an entry that mentions
+those places, and `judged/models.jsonl` has every request. Look at the winner's code
+yourself before you trust its scores. The lead itself never gets there: it is frozen
+or gone while judges work, its folders are closed to them, and what they leave
+anywhere is removed before it goes on.
 
 ### What a sandbox is
 
@@ -170,18 +226,21 @@ sent each time. To use the clock elsewhere, write `clock config HARNESS` to:
 
 ## Status
 
-- Tested with real models: a three-minute rehearsal of each lead in T3 Code, from
-  the prompt over the draft, the judges' feedback, both MCP servers, a turn that is
-  stopped at its limit and one after that, to the saved entry, with one subagent
-  each.
-- Tested without a model: `launch check` on VMs under Linux, on containers with
-  an AMD and an NVIDIA card, and on Colima VMs on an Apple silicon Mac. In the VMs
-  it starts the lab, cuts links, moves a clock, kills a machine and rents one.
-- Tested by killing the launcher during a session: the restarted one went on.
-- Not tested yet: pods, and sessions of full length.
-- The scripts that run judges and hidden checks are not here. The PDF skill
-  says which tables it needs from them. Hidden checks stay unpublished, or they
-  would stop being hidden.
+- **Tested with real models, start to finish:** sessions at an eighth of the time
+  (`-pace 8`) for both tasks, on containers with an AMD and an NVIDIA card, on VMs under
+  Linux and on Colima VMs on an Apple silicon Mac, with all four leads. Each went
+  through the five turns, the draft, the hidden checks, two AI judges, their feedback
+  and the saved entry, and then through the final judging in a fresh sandbox.
+- **Tested by breaking it:** the launcher was killed while leads built and while judges
+  worked, and went on each time. Tokens of a request that was open at that moment are
+  missing from the count, and the session's notes say so.
+- **Tested without a model:** `launch check` on every kind of node. In the VMs it
+  starts the lab, cuts links, moves a clock, kills a machine and rents one.
+- **The tables and the PDF** were tested with a made-up round of 72 sessions.
+- **Not tested yet:** pods, and sessions of full length.
+- The hidden checks are not here, or they would stop being hidden. Test yours against
+  a solution that you know is right and against ones that you broke on purpose. In the
+  first try-out several of ours were wrong and the contestants were right.
 
 `go test ./...` tests the tools. `skills/ahbs/scripts/study.sh test` tests the
 PDF. `tasks/route/java/test.sh` tests the Java bridge.

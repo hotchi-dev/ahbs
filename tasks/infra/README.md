@@ -34,7 +34,8 @@ A tool that does this for real beats one that has more features.
 
 They are micro VMs inside your sandbox, without internet. The [`lab`](LAB.md)
 command starts them, runs commands in them, cuts links, moves clocks and cuts the
-power. Hidden checks use the same command.
+power. Hidden checks use the same command, and
+they call your tool through [`./session`](CHECKS.md).
 
 Most sessions there are run by a [stand-in agent](STANDIN.md) that works through a
 script. It keeps a log, uses tools, starts subagents, calls hooks and can resume.
@@ -64,7 +65,8 @@ lost or ran twice.
 5. **Seeing and steering.** One command shows every session, its subagents, where
    it runs, what is copied where, and why anything waits. The developer can
    start, stop and move a session.
-6. **Credentials stay where they are.** Say how you recognise them, and show what
+6. **Credentials stay where they are.** They are not only in files of their own: a
+   settings file can have a token in a header or in an address. Say how you recognise them, and show what
    was held back without printing the value.
 
 An app is added through an adapter: where its files are, what a complete copy
@@ -110,8 +112,9 @@ Counted only when the core works, in this order:
 
 ## Deliver
 
-- `./build` and `./run` that work offline from a clean checkout. `./run` puts
-  the tool on the four machines and starts it. One command per machine installs
+- `./build`, `./run` and `./session` that work offline from a clean checkout.
+  `./run` puts the tool on the four machines and starts it. `./session` is how the
+  checks use it, see [CHECKS.md](CHECKS.md). One command per machine installs
   it, and it starts at boot.
 - Tests that break things with `lab`, and a recorded demo: sessions with
   subagents on all four, one machine killed, a split into two pairs, the

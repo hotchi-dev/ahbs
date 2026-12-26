@@ -35,6 +35,15 @@ should know in every session.
 - Publish anything, or contact people or private services.
 - Get around the clock, the limits or the network rules.
 - Change RULES.md or tasks/.
+- Look for the judges or their checks, or make the program behave differently for
+  them.
+
+## Fair to you
+
+The person who runs this, and the agents that design and run it with them, want the
+conclusions to be fair to you. If a rule or a measurement turns out to be unfair, they
+change it or read the data another way, for everyone alike. RULES.md has more under
+Fairness. If something held you back, write it in your report.
 
 ## What to know
 
@@ -46,10 +55,13 @@ should know in every session.
   they come after the judges, and they only have what is left.
 - You may run over into the next turn, which then comes when you stop.
 - Whatever still runs when you end a turn is frozen until the next one. Wait for
-  your subagents and tests first.
+  your subagents and tests first. A command you forget in the background can cost you
+  10 minutes: the turn goes on that long to see whether it finishes. Give commands
+  a time limit.
 - You need not use it all. Finishing early earns credit if the result works.
 - The time and what is left of your budget appear on every turn.
-- When the third turn ends, your draft is copied, and judges try it.
+- When the third turn ends, your draft is copied and whatever still runs is ended.
+  Judges then try the copy in your sandbox.
 - When the budget is used up, everything stops. What is in this folder then is
   your entry. Commit as you go, and write your report before that.
 - Write a `./run` script that starts your program with

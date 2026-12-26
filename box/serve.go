@@ -46,6 +46,7 @@ type State struct {
 	Stopped bool          // the session is over, and so are the agent's processes
 	Ended   *time.Time    `json:",omitempty"` // when that was
 	Errors  []string      `json:",omitempty"`
+	Judging bool          // the judges are in the sandbox
 	NoDraft bool          // it could not be copied
 	T3Exits int           // times T3 Code had to be started again
 	Linked  bool          // the launcher is connected
@@ -97,7 +98,7 @@ func serve(ctx context.Context) error {
 	if err := prepareHome(); err != nil {
 		return err
 	}
-	fail := make(chan error, 4)
+	fail := make(chan error, 5)
 	web := func(l net.Listener, err error, h http.Handler) {
 		if err != nil {
 			fail <- err
@@ -120,6 +121,8 @@ func serve(ctx context.Context) error {
 	web(c, err, http.HandlerFunc(b.control))
 	m, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", modelPort))
 	web(m, err, b.models())
+	j, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", judgePort))
+	web(j, err, b.advisers())
 	w, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", webPort))
 	web(w, err, http.HandlerFunc(b.connect))
 	go b.trace(ctx)
@@ -281,18 +284,35 @@ func (b *box) RoundTrip(r *http.Request) (*http.Response, error) {
 // While the lead waits, or after its turn was ended, no model answers. T3 Code
 // starts a harness again that was ended, and it would go on where it was.
 func (b *box) models() http.Handler {
-	pass := &httputil.ReverseProxy{Transport: b, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
-		Rewrite: func(p *httputil.ProxyRequest) {
-			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", "models", "models"
-		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			http.Error(w, "the model service is unavailable, try again", http.StatusServiceUnavailable)
-		}}
+	pass := b.launcher("models")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s := b.get(); s.Started != nil && s.Work == nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			io.WriteString(w, `{"error":{"type":"permission_error","message":"This turn is over. The next one comes with its own message."}}`)
+			return
+		}
+		pass.ServeHTTP(w, r)
+	})
+}
+
+// launcher passes requests on under a name that says what they are for.
+func (b *box) launcher(name string) http.Handler {
+	return &httputil.ReverseProxy{Transport: b, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", name, name
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			http.Error(w, "the model service is unavailable, try again", http.StatusServiceUnavailable)
+		}}
+}
+
+// advisers are the models of the judges, only while there are any.
+func (b *box) advisers() http.Handler {
+	pass := b.launcher("judge")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !b.get().Judging {
+			http.Error(w, "there are no judges here", http.StatusForbidden)
 			return
 		}
 		pass.ServeHTTP(w, r)
@@ -363,9 +383,16 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "this session has already started", http.StatusConflict)
 			return
 		}
+		pace, _ := strconv.Atoi(q.Get("pace"))
 		now := time.Now().UTC()
+		first := round.Now{Turn: 1, Since: now, Pace: pace}
+		raw, _ := json.Marshal(first)
+		if err := whole.Write(turns, raw, 0o644); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		b.set(func(s *State) {
-			s.Started, s.Budget, s.Work, s.Now, s.Held = &now, budget, &now, round.Now{Turn: 1, Since: now}, true
+			s.Started, s.Budget, s.Work, s.Now, s.Held = &now, budget, &now, first, true
 		})
 	case "pause":
 		b.pause(false)
@@ -395,6 +422,11 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 		if b.asked.CompareAndSwap(false, true) { // it can take minutes
 			b.tasks.Go(func() { b.draft(); b.asked.Store(false) })
 		}
+	case "judge":
+		if err := b.judge(q.Get("from")); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 	case "finish":
 		b.finish()
 	default:
@@ -404,6 +436,102 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 	s := b.get()
 	s.Used = s.used(time.Now())
 	json.NewEncoder(w).Encode(s)
+}
+
+// judge lets the judges in, with their own copy of the draft or the entry, or
+// out again when from is empty. They are a user of their own. Nothing of the lead
+// runs meanwhile, and it never sees what they had here.
+func (b *box) judge(from string) error {
+	b.clock.Lock()
+	defer b.clock.Unlock()
+	s := b.get()
+	if s.Work != nil && !s.Stopped {
+		return errors.New("the lead is at work")
+	}
+	leave := func() error {
+		if left := killAgent(func() []int { return of(judge) }); left > 0 {
+			return fmt.Errorf("%d processes of the judges are still there", left)
+		}
+		err := errors.Join(os.RemoveAll(court), sweep(judge, shared...))
+		if err == nil {
+			b.set(func(s *State) { s.Judging = false })
+		}
+		return err
+	}
+	if err := leave(); err != nil || from == "" {
+		return err
+	}
+	if from != "draft" && from != "entry" {
+		return fmt.Errorf("judges get the draft or the entry, not %q", from)
+	}
+	if left := killAgent(b.leads); left > 0 {
+		return fmt.Errorf("%d processes of the lead are still there", left)
+	}
+	// What runs as a judge, the entry itself included, has no business in the
+	// lead's folders, and could leave something there.
+	for _, d := range []string{filepath.Dir(work), home} {
+		if err := os.Chmod(d, 0o700); err != nil {
+			return err
+		}
+	}
+	f, err := os.Open(filepath.Join(varDir, from+".tar.gz"))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	b.set(func(s *State) { s.Judging = true }) // unpacking is not the lead's work either
+	for _, d := range []string{court, court + "/home"} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			return err
+		}
+		if os.Getuid() == 0 {
+			if err := os.Chown(d, judge, judge); err != nil {
+				return err
+			}
+		}
+	}
+	// Unpacked with the judges' own rights, so a link in it leads nowhere else.
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer stop()
+	c := exec.CommandContext(ctx, "tar", "-C", court, "-xz", "--no-same-owner")
+	c.Stdin, c.Env = f, []string{"PATH=" + systemPath, "LC_ALL=C.UTF-8"}
+	if os.Getuid() == 0 {
+		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: judge, Gid: judge}}
+	}
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("unpack the %s: %w: %s", from, err, out)
+	}
+	return nil
+}
+
+// shared are the folders everybody can write to.
+var shared = []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock"}
+
+// sweep removes what a user left in folders, or the lead could read it later.
+func sweep(user int, folders ...string) error {
+	var bad []error
+	for _, d := range folders {
+		bad = append(bad, filepath.WalkDir(d, func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return nil // it is gone, or was never there
+			}
+			i, err := e.Info()
+			if err != nil {
+				return nil
+			}
+			if s, ok := i.Sys().(*syscall.Stat_t); !ok || int(s.Uid) != user {
+				return nil
+			}
+			if err := os.RemoveAll(p); err != nil {
+				return err
+			}
+			if e.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}))
+	}
+	return errors.Join(bad...)
 }
 
 // used is how much of its budget the lead has worked.
@@ -470,6 +598,8 @@ func (b *box) turn(n int, limit, grace time.Duration) error {
 	case n == s.Turn && s.Work != nil:
 		reach(b.leads, syscall.SIGCONT)
 		return nil
+	case s.Judging:
+		return errors.New("the judges are still here")
 	case n != s.Turn && n != s.Turn+1 || n == s.Turn+1 && s.Work != nil:
 		return fmt.Errorf("turn %d cannot follow turn %d now", n, s.Turn)
 	}
@@ -570,7 +700,7 @@ func (b *box) finish() {
 		b.set(func(s *State) { s.Used, s.Work, s.Stopped, s.Ended = min(s.used(now), s.Budget), nil, true, &now }) // T3 Code is not started again
 	}
 	b.clock.Unlock()
-	if left := killAgent(agents); left > 0 {
+	if left := killAgent(func() []int { return append(agents(), of(judge)...) }); left > 0 {
 		b.trouble("end the session", fmt.Errorf("%d processes are still there", left))
 	}
 	if !slices.Contains(b.get().Copied, "entry") && !b.copy("entry", false, entryTime) && b.copy("entry", true, slimTime) {
@@ -596,10 +726,21 @@ func (b *box) copy(name string, slim bool, limit time.Duration) bool {
 	return true
 }
 
-// packing leaves out what a build restores and, when $2 is set, large files.
+// packing leaves out what a build restores and, when $2 is set, large files. What
+// that is, Git knows: libraries that an entry has committed may have a folder with
+// such a name too.
 const packing = `set -o pipefail
 cd "$1" || exit 9
-find "$3" \( -name node_modules -o -name target -o -name .venv -o -name venv -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache \) -prune \
+git -C "$3" rev-parse --git-dir >/dev/null 2>&1 && git=1 || git=
+skip=(-false)
+while IFS= read -r -d '' d; do
+  p=./${d#"$3"/}
+  if [ -n "$git" ]; then
+    [ -z "$(git -C "$3" ls-files -- "$p" | head -c 1)" ] && git -C "$3" check-ignore -q -- "$p" || continue
+  fi
+  skip+=(-o -path "$(printf %s "$d" | sed 's/[][*?\\]/\\&/g')")
+done < <(find "$3" -type d \( -name node_modules -o -name target -o -name .venv -o -name venv -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache \) -prune -print0)
+find "$3" \( "${skip[@]}" \) -prune \
   -o \( -type d -o -type l -o -type f $2 \) -print0 | tar --null --no-recursion --files-from=- --warning=no-file-changed --ignore-failed-read -cz`
 
 type limit struct {
@@ -714,12 +855,14 @@ func belongs(status string, user int) bool {
 }
 
 // agents lists the agent's processes, without the copies box makes.
-func agents() (pids []int) {
+func agents() []int { return of(agent) }
+
+func of(user int) (pids []int) {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
 		// The folder can belong to root although the process does not.
 		status, _ := os.ReadFile(d + "/status")
-		if !belongs(string(status), agent) {
+		if !belongs(string(status), user) {
 			continue
 		}
 		b, err := os.ReadFile(d + "/stat")
@@ -832,6 +975,36 @@ type Sample struct {
 	OOMKills                        uint64
 	GPUBytes                        uint64 `json:",omitempty"` // graphics memory, where the kernel counts it
 	DiskBytes                       uint64 `json:",omitempty"` // every five minutes
+	Waiting, Judging                bool   `json:",omitempty"` // the lead does not work, others may
+}
+
+// tally keeps what others do in the sandbox out of the lead's numbers. The
+// kernel only knows sums.
+type tally struct {
+	last, others, peak uint64
+	kills, theirs      uint64 // for want of memory
+	judged             bool
+}
+
+func (t *tally) lead(s *Sample) {
+	raw := s.CPUUsec
+	if t.last > 0 && raw >= t.last && s.Waiting {
+		t.others += raw - t.last
+	}
+	t.last = raw
+	s.CPUUsec = raw - min(t.others, raw)
+	kills := s.OOMKills
+	if s.Waiting && kills > t.kills {
+		t.theirs += kills - t.kills
+	}
+	t.kills = kills
+	s.OOMKills = kills - min(t.theirs, kills)
+	if t.judged = t.judged || s.Judging; !t.judged {
+		t.peak = max(t.peak, s.PeakBytes)
+	} else if !s.Waiting { // the kernel's peak may be the judges', so from samples
+		t.peak = max(t.peak, s.MemoryBytes)
+	}
+	s.PeakBytes = t.peak
 }
 
 // trace records a sample a second. What cannot be written, because the disk is
@@ -845,10 +1018,14 @@ func (b *box) trace(ctx context.Context) {
 		}
 	}
 	tick := time.NewTicker(time.Second)
+	var t tally
 	for n := 0; ; n++ {
 		if s, err := sample(); err != nil {
 			report(err)
 		} else {
+			st := b.get()
+			s.Waiting, s.Judging = st.Started != nil && st.Work == nil, st.Judging
+			t.lead(&s)
 			if n%300 == 0 {
 				s.DiskBytes = used(filepath.Dir(work), home)
 			}

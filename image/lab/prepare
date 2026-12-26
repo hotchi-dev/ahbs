@@ -14,7 +14,11 @@ ubuntu) apt-get -q update && apt-get -qy install --no-install-recommends bash ca
 arch) pacman -Syu --noconfirm --noprogressbar git ;;
 esac
 
-id dev 2>/dev/null || useradd -m -s /bin/bash dev 2>/dev/null || adduser -D -s /bin/bash dev
+# Not every computer keeps its users in the same place.
+case $name in
+alpine) adduser -D -h /srv/dev -s /bin/bash dev ;;
+*) id dev 2>/dev/null || useradd -m -s /bin/bash dev ;;
+esac
 install -m 755 "$here/labd" "$here/agent" /usr/local/bin/
 ln -sf agent /usr/local/bin/cloud
 mkdir -p /srv/releases && cp -r "$here"/releases/. /srv/releases/ && chmod -R a+rX /srv/releases

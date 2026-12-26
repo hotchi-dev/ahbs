@@ -1,34 +1,49 @@
-map Ridge
-map Basin
-box Ridge 0 -64 0 8191 63 8191 stone
-box Basin 0 -64 0 8191 63 8191 stone
-box Ridge 22 64 4 22 64 19 oak_fence
-box Ridge 36 64 9 36 70 9 oak_log
-box Ridge 34 68 7 38 71 11 oak_leaves
-box Ridge 52 64 0 52 69 62 stone
-box Ridge 52 64 12 52 65 12 air
-door Ridge 52 64 12 oak_door east left
-box Ridge 84 63 0 99 63 86 water
-box Ridge 87 59 0 96 63 86 water
-box Ridge 160 64 0 239 70 125 stone
-box Ridge 173 71 0 226 83 105 stone
-box Ridge 187 84 0 211 93 98 stone
-box Ridge 160 64 10 239 66 14 air
-box Ridge 198 65 10 200 66 11 stone
-box Ridge 249 64 11 263 64 13 stone
-box Ridge 252 65 11 260 65 13 stone
-box Ridge 255 66 11 257 66 13 stone
-box Basin 2 60 8 31 63 31 water
-box Basin 4 64 19 29 64 20 oak_planks
-box Basin 4000 64 3990 4025 72 4025 stone
-box Basin 3999 64 4001 4026 65 4003 air
-box Basin 4008 66 4002 4012 71 4002 air
-box Basin 4007 72 4001 4013 72 4003 oak_planks
-link East Ridge 8175 64 16 Basin 4 65 19 80
-link Pass Ridge 8000 64 70 Basin 90 64 76 25
-start Ridge 4 64 12
-stop Ridge 71 64 12
-stop Ridge 256 67 12
-stop Basin 40 64 19
-stop Basin 4010 64 4002
-stop Basin 8180 64 8180
+map minecraft:overworld -64 319
+map minecraft:the_nether 0 255
+map minecraft:the_end 0 255
+map ahbs:overworld_2 -64 319
+box minecraft:overworld 0 -64 0 4999 63 4999 stone
+box minecraft:overworld 22 64 4 22 64 19 oak_fence
+box minecraft:overworld 36 64 9 36 70 9 oak_log
+box minecraft:overworld 34 68 7 38 71 11 oak_leaves
+box minecraft:overworld 52 64 0 52 69 62 stone
+box minecraft:overworld 52 64 12 52 65 12 air
+door minecraft:overworld 52 64 12 oak_door east left
+box minecraft:overworld 84 63 0 99 63 86 water
+box minecraft:overworld 87 59 0 96 63 86 water
+box minecraft:overworld 160 64 0 239 70 125 stone
+box minecraft:overworld 173 71 0 226 83 105 stone
+box minecraft:overworld 187 84 0 211 93 98 stone
+box minecraft:overworld 160 64 10 239 66 14 air
+box minecraft:overworld 198 65 10 200 66 11 stone
+box minecraft:overworld 249 64 11 263 64 13 stone
+box minecraft:overworld 252 65 11 260 65 13 stone
+box minecraft:overworld 255 66 11 257 66 13 stone
+box minecraft:the_nether 0 0 0 4999 31 4999 netherrack
+box minecraft:the_nether 0 120 0 4999 127 4999 bedrock
+box minecraft:the_nether 300 24 0 360 31 4999 lava
+box minecraft:the_nether 298 32 140 362 32 144 nether_bricks
+box minecraft:the_nether 330 33 140 330 34 143 nether_bricks
+box minecraft:the_nether 420 32 60 424 60 180 basalt
+box minecraft:the_nether 420 32 118 424 34 119 air
+box minecraft:the_end 0 40 0 599 63 4999 end_stone
+box minecraft:the_end 603 40 0 4999 63 4999 end_stone
+box minecraft:the_end 700 64 3980 702 90 4020 obsidian
+box ahbs:overworld_2 0 -64 0 4999 63 4999 stone
+box ahbs:overworld_2 2 60 8 31 63 31 water
+box ahbs:overworld_2 4 64 19 29 64 20 oak_planks
+box ahbs:overworld_2 4000 64 3990 4025 72 4025 stone
+box ahbs:overworld_2 3999 64 4001 4026 65 4003 air
+box ahbs:overworld_2 4008 66 4002 4012 71 4002 air
+box ahbs:overworld_2 4007 72 4001 4013 72 4003 oak_planks
+link Down minecraft:overworld 300 64 12 minecraft:the_nether 120 32 100 60
+link Up minecraft:the_nether 560 32 100 minecraft:overworld 4880 64 4880 60
+link Rift minecraft:overworld 4940 64 4900 minecraft:the_end 20 64 4000 80
+link Shore minecraft:the_end 1200 64 4000 ahbs:overworld_2 4 65 19 80
+link Hall minecraft:the_end 2600 64 4100 ahbs:overworld_2 3600 64 3900 25
+start minecraft:overworld 4 64 12
+stop minecraft:overworld 71 64 12
+stop minecraft:overworld 256 67 12
+stop minecraft:overworld 4900 64 4900
+stop minecraft:the_end 900 64 4000
+stop ahbs:overworld_2 4010 64 4002

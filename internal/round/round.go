@@ -68,6 +68,14 @@ type Launch struct {
 	Models    Endpoint
 	DenyHosts []string   `json:"deny_hosts"` // web hosts sessions may not reach
 	Templates []Template // private files every session may read
+	Judges    Judges
+}
+
+// Judges are the same for every session. Models judge one after the other.
+// Checks is a folder with one folder for each task.
+type Judges struct {
+	Models []string
+	Checks string
 }
 
 // Endpoint speaks the Anthropic, OpenAI and Gemini APIs. KeyFile holds the key

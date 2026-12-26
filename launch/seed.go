@@ -104,15 +104,31 @@ func (s *seed) bytes() ([]byte, error) {
 var languages = map[string]string{"typescript": "TypeScript", "rust": "Rust", "python": "Python", "go": "Go"}
 
 // prompts reads the turns as they were when the session was planned.
-func (l *launcher) prompts(ctx context.Context, commit string) (out []turn, err error) {
-	for i, t := range round.Turns {
+func (l *launcher) prompts(ctx context.Context, commit string, pace int) (out []turn, err error) {
+	for i, t := range round.At(pace).Turns {
 		b, err := exec.CommandContext(ctx, "git", "-C", l.root, "show", commit+":care/turns/"+t.File(i+1)).Output()
 		if err != nil {
 			return nil, fmt.Errorf("the prompt of turn %d, %s, is not in %s: %w", i+1, t.Name, commit, err)
 		}
-		out = append(out, turn{t, string(b)})
+		out = append(out, turn{t, string(b) + shorter(pace)})
 	}
 	return out, nil
+}
+
+// shorter tells a lead that runs at a higher pace what the times in its texts
+// mean.
+func shorter(pace int) string {
+	if pace <= 1 {
+		return ""
+	}
+	t := round.At(pace)
+	brief := func(d time.Duration) string {
+		text := strings.Replace(d.Round(time.Second).String(), "m0s", "m", 1)
+		return strings.Replace(text, "h0m", "h", 1)
+	}
+	return fmt.Sprintf("\n**This session has a short schedule.** Every time in these texts and in RULES.md is divided by %d. The budget is %s of work, "+
+		"building begins at %s, debugging at %s, and it is stopped after %s. Plan for that: a small core that works, then what fits.\n",
+		pace, brief(t.Budget), brief(t.Turns[1].At), brief(t.Turns[2].At), brief(t.Turns[2].Max))
 }
 
 // fill puts what differs between sessions into the texts they get.
@@ -133,7 +149,7 @@ func (l *launcher) fill(slot round.Slot) *strings.Replacer {
 
 // projectSeed is what a contestant starts from. Only the language and the task
 // differ between sessions.
-func (l *launcher) projectSeed(ctx context.Context, s *seed, slot round.Slot) {
+func (l *launcher) projectSeed(ctx context.Context, s *seed, slot round.Slot, pace int) {
 	guides := []string{"skills/README.md"}
 	out, err := exec.CommandContext(ctx, "git", "-C", l.root, "ls-tree", "--name-only", "HEAD", "skills/").Output()
 	if err != nil {
@@ -152,7 +168,7 @@ func (l *launcher) projectSeed(ctx context.Context, s *seed, slot round.Slot) {
 	s.archive(ctx, l.root, "HEAD", project, agentID, append(guides, "RULES.md", task, "care", ":(exclude)care/turns", ":(exclude)care/START_HERE.md")...)
 	start, err := exec.CommandContext(ctx, "git", "-C", l.root, "show", "HEAD:care/START_HERE.md").Output()
 	s.err = errors.Join(s.err, err)
-	s.file(project+"START_HERE.md", 0o644, []byte(s.fill.Replace(string(start))))
+	s.file(project+"START_HERE.md", 0o644, []byte(s.fill.Replace(string(start))+shorter(pace)))
 	s.file(project+"AGENTS.md", 0o644, nil) // the contestant's own
 	s.file(project+"CLAUDE.md", 0o644, []byte("@AGENTS.md\n"))
 	for _, d := range []string{".claude", ".agents"} {

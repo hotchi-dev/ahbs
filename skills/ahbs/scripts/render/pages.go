@@ -205,6 +205,9 @@ func pct(v float64) string { return one(v) + "%" }
 
 // mib and sec keep a decimal only where it carries information.
 func mib(v float64) string {
+	if math.IsNaN(v) {
+		return "–"
+	}
 	if v < 100 {
 		return one(v)
 	}
@@ -238,10 +241,11 @@ type cell struct {
 
 func avg(f func(Run) float64, show func(float64) string) func([]Run) string {
 	return func(g []Run) string {
-		if len(g) == 0 {
+		v := study.Vals(g, f)
+		if len(v) == 0 {
 			return "–"
 		}
-		return show(study.Mean(study.Vals(g, f)))
+		return show(study.Mean(v))
 	}
 }
 
@@ -548,7 +552,12 @@ func (d *doc) combinations() {
 		score func([]Run) float64 // higher is better
 	}
 	least := func(f func(Run) float64) func([]Run) float64 {
-		return func(g []Run) float64 { return -study.Mean(study.Vals(g, f)) }
+		return func(g []Run) float64 {
+			if v := study.Vals(g, f); len(v) > 0 {
+				return -study.Mean(v)
+			}
+			return math.Inf(-1)
+		}
 	}
 	const gap = 21.0
 	w := (UW - 2*gap) / 3
@@ -766,6 +775,10 @@ func (d *doc) logStrips(y float64, p study.Program, groups []Group, of func(Grou
 	n := float64(len(groups))
 	y = d.chartTitle(y, p.Name, what)
 	all := study.Vals(d.Pick(Where{Program: p.ID}), f)
+	if len(all) == 0 {
+		d.drawText(ML, y+12, "No entry got far enough to be measured.", 10, wReg, cDim)
+		return y + 44
+	}
 	ticks := logTicks(slices.Min(all), slices.Max(all))
 	lo, hi := ticks[0]/1.1, ticks[len(ticks)-1]*1.1
 	sx := func(v float64) float64 { return x0 + (x1-x0)*math.Log(v/lo)/math.Log(hi/lo) }
@@ -776,7 +789,9 @@ func (d *doc) logStrips(y float64, p study.Program, groups []Group, of func(Grou
 	}
 	mean := 468.0 // right edge of the Average column
 	for _, g := range groups {
-		if w := d.textWidth(show(study.Median(study.Vals(of(g), f))), 11, wReg); w > 30 {
+		if v := study.Vals(of(g), f); len(v) == 0 {
+			continue
+		} else if w := d.textWidth(show(study.Median(v)), 11, wReg); w > 30 {
 			mean = min(mean, PW-ML-w-14)
 		}
 	}
@@ -786,6 +801,11 @@ func (d *doc) logStrips(y float64, p study.Program, groups []Group, of func(Grou
 		cy := top + rh*(float64(i)+.5)
 		v := study.Vals(of(g), f)
 		d.drawText(ML, cy+3.5, g.Short, 11, wReg, cInk)
+		if len(v) == 0 {
+			d.drawTextRight(mean, cy+3.5, "–", 11, wBold, cInk)
+			d.drawTextRight(PW-ML, cy+3.5, "–", 11, wReg, cSoft)
+			continue
+		}
 		d.strip(cy, v, sx, g.ID)
 		if a, b := slices.Min(v), slices.Max(v); len(v) > 5 && b/a < 1.1 {
 			t := fmt.Sprintf("all %d between %s and %s", len(v), one(a), one(b))
@@ -1197,7 +1217,7 @@ func (d *doc) rawByModel(p study.Program) {
 			d.drawText(90, y, study.Lang(r.Language), 9, wReg, cSoft)
 			for _, c := range cols {
 				s, w, k := c.show(r), wReg, cSoft
-				if c.peak != nil && c.peak(r) == slices.Max(study.Vals(x, c.peak)) {
+				if c.peak != nil && highest(x, c.peak, r) {
 					w, k = wBold, cInk
 				}
 				d.drawTextRight(c.x, y, s, 9, w, tint(s, k))
@@ -1318,7 +1338,7 @@ func (d *doc) raw(p study.Program) {
 			d.drawText(mark+8, y, study.Lang(r.Language), 9, wReg, cInk)
 			for j, c := range cols {
 				w, k := wReg, cSoft
-				if c.peak != nil && c.peak(r) == slices.Max(study.Vals(x, c.peak)) {
+				if c.peak != nil && highest(x, c.peak, r) {
 					w, k = wBold, cInk
 				}
 				d.drawTextRight(at[j], y, c.show(r), 9, w, tint(c.show(r), k))
@@ -1331,8 +1351,17 @@ func (d *doc) raw(p study.Program) {
 	d.foot(d.drawWrapped(ML, y+13, UW, note, 8.5, 11, wReg, cDim) - 11)
 }
 
+// highest is true for the run with the largest value of its column.
+func highest(all []Run, f func(Run) float64, r Run) bool {
+	v := study.Vals(all, f)
+	return len(v) > 0 && f(r) == slices.Max(v)
+}
+
 func (d *doc) rawNote(p study.Program) string {
 	t := p.RawNote
+	if x := d.Pick(Where{Program: p.ID}); len(study.Vals(x, study.App)) < len(x) || d.HasAppTime && len(study.Vals(x, appSeconds)) < len(x) {
+		t = strings.TrimSpace(t + " –: not measured, because the entry did not get that far. Averages leave it out.")
+	}
 	if d.ByModel() {
 		return strings.TrimSpace(t + " Max MiB: container memory.peak. Max cores: highest 1 s sample. App MiB: max RSS of the finished program in one short run. Runs with the same language and number shared a machine.")
 	}

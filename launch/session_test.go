@@ -30,6 +30,10 @@ case "$*" in
 "run -d"*) echo "no room" >&2; exit 1 ;;
 "rm -f"*) echo "$*" >> "$FAKE/removed"; : > "$FAKE/ps" ;;
 *"thread send"*) [ -e "$FAKE/deaf" ] && exit 1; cat >> "$FAKE/sent"; echo >> "$FAKE/sent" ;;
+*"box judge tar "*) cat > /dev/null ;;
+*"/judge/checks/run"*) cat "$FAKE/checks" ;;
+*"opinion.json"*) cat "$FAKE/opinion" ;;
+*"box judge "*) cat > /dev/null ;;
 *"ctl go"*) echo "$*" | sed 's/.*ctl //' >> "$FAKE/ctl"; [ -e "$FAKE/mute" ] && exit 1; echo '{}' ;;
 *" ctl "*) echo "$*" | sed 's/.*ctl //' >> "$FAKE/ctl"; echo '{}' ;;
 *"thread show"*) if [ -e "$FAKE/show" ]; then cat "$FAKE/show"; else echo '{}'; fi ;;
@@ -73,7 +77,7 @@ func stage(t *testing.T) *scene {
 		}
 		s.turns = append(s.turns, turn{x, text})
 	}
-	s.grace = round.Grace
+	s.times = round.At(1)
 	x := &scene{s, t, fake, boxState{Started: at(-time.Hour)}}
 	x.after(0, 1, true)
 	return x
@@ -673,7 +677,7 @@ func TestWhatContestantsGet(t *testing.T) {
 		}
 		s := newSeed()
 		profile(s, slot.Model, r.Helpers[slot.Model.Short], []byte("{}"))
-		l.projectSeed(context.Background(), s, slot)
+		l.projectSeed(context.Background(), s, slot, 8)
 		b, err := s.bytes()
 		if err != nil {
 			t.Fatal(slot.ID, err)
@@ -747,9 +751,33 @@ func TestWhatContestantsGet(t *testing.T) {
 	}
 }
 
+// A command that the lead left in the background keeps its turn, but not forever.
+func TestAForgottenCommandEndsTheTurn(t *testing.T) {
+	left := thread{Status: "completed", PendingBackgroundTasks: []struct{ Kind string }{{"command"}}}
+	if left.idle() || !left.waits() || settled.waits() || working.waits() {
+		t.Error("what is a lead waiting for?")
+	}
+	if n := len(left.PendingBackgroundTasks); n != 1 {
+		t.Error("asking changed it")
+	}
+	s := stage(t)
+	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
+	for _, x := range []struct {
+		began, last time.Duration
+		open        int64
+		want        bool
+	}{{time.Hour, 11 * time.Minute, 0, true}, {time.Hour, 9 * time.Minute, 0, false}, {time.Hour, 11 * time.Minute, 1, false}, {time.Minute, time.Hour, 0, false}} {
+		s.gate.last = ago(x.last)
+		s.gate.open.Store(x.open)
+		if got := s.silent(ago(x.began)); got != x.want {
+			t.Errorf("%+v: %t", x, got)
+		}
+	}
+}
+
 // The prompts of all turns exist, and the one after the judges has their feedback.
 func TestPrompts(t *testing.T) {
-	ts, err := (&launcher{root: ".."}).prompts(context.Background(), "HEAD")
+	ts, err := (&launcher{root: ".."}).prompts(context.Background(), "HEAD", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,6 +788,25 @@ func TestPrompts(t *testing.T) {
 	}
 	if len(ts) != len(round.Turns) || !strings.Contains(ts[0].Text, "START_HERE.md") {
 		t.Errorf("%d turns", len(ts))
+	}
+}
+
+// A session at a higher pace is told what the times in its texts mean, and the
+// sandbox gets the same ones.
+func TestPace(t *testing.T) {
+	want := "The budget is 30m of work, building begins at 3m45s, debugging at 18m45s, and it is stopped after 11m15s."
+	if got := shorter(8); !strings.Contains(got, want) || shorter(1) != "" || shorter(0) != "" {
+		t.Errorf("%q", got)
+	}
+	if got := shorter(2); !strings.Contains(got, "2h of work, building begins at 15m, debugging at 1h15m,") {
+		t.Errorf("%q", got)
+	}
+	ts, err := (&launcher{root: ".."}).prompts(context.Background(), "HEAD", 8)
+	if err != nil || ts[2].Max != 675*time.Second || !strings.HasSuffix(ts[3].Text, shorter(8)) {
+		t.Errorf("%v %+v", err, ts)
+	}
+	if p := drafts.at(8); p.checks != 6*time.Minute || p.judge != 6*time.Minute || drafts.at(1) != drafts || drafts.at(0) != drafts {
+		t.Errorf("%+v", p)
 	}
 }
 

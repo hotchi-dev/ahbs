@@ -8,7 +8,7 @@ the network, so its commands work when every link is cut.
 lab up                          # all four, about 15 seconds
 lab status                      # what is on, clocks, cut links, bytes sent
 lab run all -- uname -r         # as root, on several at once
-lab run -u dev -d /home/dev alpine -- sh -c 'echo $PWD'
+lab run -u dev -d /home/dev arch -- sh -c 'echo $PWD'
 lab copy ./dist arch:/opt/mine  # and back: lab copy arch:/var/log ./log
 
 lab kill ubuntu                 # cut the power. What was not synced is gone
@@ -50,7 +50,8 @@ like the others. `lab add` does the same as `cloud rent`, from outside.
 
 ## Good to know
 
-- Each machine has 2 cores, a user `dev`, Git and Bash. Memory is 1 GB for
+- Each machine has 2 cores, a user `dev`, Git and Bash. The home of `dev` is
+  `/home/dev`, and on `alpine` it is `/srv/dev`. Memory is 1 GB for
   `centos`, 384 MB for `alpine` and 768 MB for the others.
 - There is no internet, name server or time server. Tools to install are in
   `/srv/releases`, with versions and checksums in `index.json`.

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -142,9 +143,11 @@ var code = func() map[string]string {
 }()
 
 // size is the codebase as git sees it: tracked files plus new ones that are
-// not ignored. Lines counts non-blank lines of source files only.
+// not ignored. Lines counts non-blank lines of source files only, without
+// bundled libraries.
 type size struct {
 	Lines, Bytes int64
+	Tests        int64            // of the lines, those in files that hold only tests
 	Languages    map[string]int64 `json:",omitempty"`
 }
 
@@ -165,6 +168,12 @@ func (m size) shares() string {
 	return strings.Join(names, ", ")
 }
 
+// tests tells by its name whether a file holds tests.
+var tests = regexp.MustCompile(`(?i)(^|/)(tests?|spec|__tests__|e2e|benches|testdata|fixtures)/|[._-](test|tests|spec)\.[a-z]+$|(^|/)(test_[^/]*|tests?|conftest)\.[a-z]+$`)
+
+// bundled are folders with other people's code that an entry carries along.
+var bundled = regexp.MustCompile(`(^|/)(vendor|third_party|third-party|node_modules|site-packages|\.cargo)/`)
+
 func measure(root string) (size, error) {
 	m := size{Languages: map[string]int64{}}
 	out, err := exec.Command("git", "-c", "core.fsmonitor=false", "-C", root, "ls-files", "-co", "--exclude-standard", "-z").Output()
@@ -181,7 +190,7 @@ func measure(root string) (size, error) {
 		seen[name] = true
 		m.Bytes += i.Size()
 		lang := code[filepath.Ext(name)]
-		if lang == "" || i.Size() > 2<<20 {
+		if bundled.MatchString(name) || lang == "" || i.Size() > 2<<20 {
 			continue
 		}
 		b, err := os.ReadFile(path)
@@ -192,6 +201,9 @@ func measure(root string) (size, error) {
 			if len(bytes.TrimSpace(l)) > 0 {
 				m.Lines++
 				m.Languages[lang]++
+				if tests.MatchString(name) {
+					m.Tests++
+				}
 			}
 		}
 	}

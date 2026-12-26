@@ -105,6 +105,10 @@ func (s *Study) measure() error {
 func (q split) compare(all []Measure) (out []Measure) {
 	for _, m := range all {
 		sets, _ := q.sets(m.Get)
+		if len(sets) < 5 {
+			fmt.Printf("note: %s was measured in %d complete sets only, so it is left out of the noise chart\n", m.Name, len(sets))
+			continue
+		}
 		zero := false
 		for _, v := range sets {
 			for i := range v {
@@ -219,13 +223,14 @@ func (s *Study) Preferences() ([]Lead, float64) {
 }
 
 // Lightest counts the complete sets in which each group had the lowest app
-// memory, and returns the leader.
-func (s *Study) Lightest() (g Group, wins int) {
+// memory, and returns the leader. Sets with an app that was not measured are left
+// out.
+func (s *Study) Lightest() (g Group, wins, of int) {
 	n := make([]int, len(s.Groups()))
 	sets, _ := s.split().sets(App)
 	for _, v := range sets {
 		n[slices.Index(v, slices.Min(v))]++
 	}
 	i := slices.Index(n, slices.Max(n))
-	return s.Groups()[i], n[i]
+	return s.Groups()[i], n[i], len(sets)
 }

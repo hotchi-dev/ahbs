@@ -8,7 +8,8 @@
 //	box pipe              connect the launcher to it over stdin and stdout
 //	box dial PORT         connect stdin and stdout to a local port
 //	box as CMD ARGS       run a system command with the agent's rights
-//	box ctl PATH          ask the main process: status, t3, start, pause, turn, draft, finish
+//	box judge CMD ARGS    the same for the judges, in their copy of the project
+//	box ctl PATH          ask the main process: status, t3, start, pause, turn, go, draft, judge, finish
 //	box versions          print the version of every tool
 package main
 
@@ -61,11 +62,14 @@ var (
 	work   = env("BOX_WORK", "/work/project")       // the entry
 	cgroup = env("AHBS_CGROUP", "/sys/fs/cgroup")   // the whole sandbox
 	turns  = env("BOX_TURN", "/opt/ahbs/turn.json") // for the clock, which may only read it
+	court  = env("BOX_COURT", "/judge")             // the judges' folder, while there are any
 )
 
 const (
 	agent     = 10001 // user and group
+	judge     = 10002
 	modelPort = 8317
+	judgePort = 8319 // models for the judges
 	webPort   = 8318
 	t3Port    = 3793
 )
@@ -88,13 +92,15 @@ func main() {
 	case "dial":
 		err = join("tcp", "127.0.0.1:"+arg(2))
 	case "as":
-		err = as(os.Args[2:])
+		err = as(os.Args[2:], agent)
+	case "judge":
+		err = as(os.Args[2:], judge)
 	case "ctl":
 		err = ctl(arg(2))
 	case "versions":
 		err = versions()
 	default:
-		err = errors.New("usage: box serve|pipe|dial|as|ctl|versions")
+		err = errors.New("usage: box serve|pipe|dial|as|judge|ctl|versions")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "box:", err)
@@ -142,9 +148,11 @@ func ctl(path string) error {
 const systemPath = "/usr/local/cargo/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // environment is everything an agent's process starts with.
-func environment() []string {
+func environment() []string { return surroundings("agent", home) }
+
+func surroundings(name, home string) []string {
 	e := []string{
-		"HOME=" + home, "USER=agent", "LOGNAME=agent", "SHELL=/bin/bash", "LANG=C.UTF-8", "TERM=xterm-256color",
+		"HOME=" + home, "USER=" + name, "LOGNAME=" + name, "SHELL=/bin/bash", "LANG=C.UTF-8", "TERM=xterm-256color",
 		"PATH=" + home + "/.local/bin:" + home + "/.cargo/bin:" + home + "/go/bin:" + systemPath,
 		"CARGO_HOME=" + home + "/.cargo", "RUSTUP_HOME=/usr/local/rustup", "GOPATH=" + home + "/go", "GOTOOLCHAIN=local",
 		"CHROME_PATH=/usr/bin/chromium", "PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium", "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium",
@@ -163,16 +171,22 @@ func command(ctx context.Context, args ...string) *exec.Cmd {
 	c.Env, c.Dir = environment(), home
 	if os.Getuid() == 0 {
 		// Supplementary groups come from the image: kvm, where it exists.
-		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: agent, Gid: agent, Groups: groups()}}
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: agent, Gid: agent, Groups: groups("agent")}}
 	}
 	return c
 }
 
-func as(args []string) error {
+func as(args []string, user int) error {
 	if len(args) == 0 {
 		return errors.New("usage: box as CMD ARGS")
 	}
-	for _, kv := range environment() {
+	name, home, work := "agent", home, work
+	if user == judge {
+		name, home, work = "judge", filepath.Join(court, "home"), filepath.Join(court, "project")
+		// When memory runs out, the judges go before the lead's T3 Code.
+		os.WriteFile("/proc/self/oom_score_adj", []byte("900"), 0)
+	}
+	for _, kv := range surroundings(name, home) {
 		k, v, _ := strings.Cut(kv, "=")
 		os.Setenv(k, v)
 	}
@@ -180,12 +194,12 @@ func as(args []string) error {
 	// folder the agent can write to.
 	os.Setenv("PATH", systemPath)
 	if os.Getuid() == 0 {
-		g := groups()
+		g := groups(name)
 		ids := make([]int, len(g))
 		for i := range g {
 			ids[i] = int(g[i])
 		}
-		if err := errors.Join(syscall.Setgroups(ids), syscall.Setgid(agent), syscall.Setuid(agent)); err != nil {
+		if err := errors.Join(syscall.Setgroups(ids), syscall.Setgid(user), syscall.Setuid(user)); err != nil {
 			return err
 		}
 	}
@@ -199,11 +213,11 @@ func as(args []string) error {
 	return syscall.Exec(bin, args, os.Environ())
 }
 
-// groups lists the agent's extra groups in /etc/group.
-func groups() (ids []uint32) {
+// groups lists a user's extra groups in /etc/group.
+func groups(user string) (ids []uint32) {
 	b, _ := os.ReadFile("/etc/group")
 	for l := range strings.SplitSeq(string(b), "\n") {
-		if f := strings.Split(l, ":"); len(f) == 4 && strings.Contains(","+f[3]+",", ",agent,") {
+		if f := strings.Split(l, ":"); len(f) == 4 && strings.Contains(","+f[3]+",", ","+user+",") {
 			var id uint32
 			if _, err := fmt.Sscan(f[2], &id); err == nil {
 				ids = append(ids, id)

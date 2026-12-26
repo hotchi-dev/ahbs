@@ -2,6 +2,7 @@
 # Hackathon study PDF. Usage:
 #   study.sh render DIR             draw DIR/study.pdf and DIR/pages/*.png, then check them
 #   study.sh check DIR              check an existing DIR/study.pdf
+#   study.sh round RESULTS DIR      read what `launch scores` left in RESULTS into DIR/runs.csv
 #   study.sh peaks HOST ROOT DIR    read container traces under ROOT on HOST into DIR/container_peaks.csv
 #   study.sh collect DIR ENTRIES SCORES CELLS [USAGE]   join the panel tables into DIR/runs.csv
 #   study.sh test                   run the tests
@@ -9,7 +10,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export CGO_LDFLAGS_ALLOW='-l:libcairo.*'
 
-usage() { sed -n '2,8s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 2; }
+usage() { sed -n '2,9s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 2; }
 need() { command -v "$1" >/dev/null || { echo "$1 is not installed ($2)" >&2; exit 1; }; }
 
 tmp=$(mktemp -d)
@@ -32,6 +33,13 @@ check)
   [[ $# -eq 2 ]] || usage
   build render
   "$tmp/render" -dir "$2" -check
+  ;;
+round)
+  [[ $# -eq 3 ]] || usage
+  build gather
+  "$tmp/gather" peaks "$2/sessions" >"$tmp/peaks.csv"
+  mv "$tmp/peaks.csv" "$3/container_peaks.csv"
+  "$tmp/gather" collect -dir "$3" -entries "$2/entries.csv" -scores "$2/scores.csv" -cells "$2/cells.csv" -usage "$2/usage"
   ;;
 peaks)
   [[ $# -eq 4 ]] || usage

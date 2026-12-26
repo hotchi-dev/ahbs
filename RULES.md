@@ -71,22 +71,30 @@ A session gets five turns, each with its own prompt:
   turn comes as soon as the lead stops, and it always comes. Turns cannot be
   skipped or brought forward.
 - **Between turns everything stands still.** What a lead left running is frozen
-  when its turn ends and goes on with the next. Finish or wait for helpers and
-  tests before ending a turn. Noticing the end takes a few seconds, which count.
+  when its turn ends and goes on with the next. After the third turn it is ended,
+  because the judges use the sandbox then. Finish or wait for helpers and tests
+  before ending a turn. Noticing the end takes a few seconds, which count.
+- **A command in the background keeps a turn going** if the lead stopped to wait for
+  it, for 10 minutes at most after the last word from a model. That is work too. Then
+  the turn counts as ended.
 - **Debugging is stopped after 90 minutes.** From then on every tool but a commit
   is refused, and two minutes later everything that still runs is ended.
-- A provider error, or a wait for one, counts as work.
+- A provider error, or a wait for one, runs on the clock, because the sandbox cannot
+  tell it from work. The launcher writes each of them down, and the results take
+  the lost time into account.
 - **When the budget is used up, everything in the sandbox ends,** in whatever turn
   that is. What is in the project then is the entry. Write the report before.
 - Nobody has to use all 4 hours. Finishing early earns credit.
 
-An entry is copied without folders that a build restores, such as `target` and
-`node_modules`. Packed, it may have 4 GB. If it is larger, files over 20 MB are
+An entry is copied without the folders a build restores, such as `target` and
+`node_modules`, if Git ignores them. What is committed is always copied. Packed, it may have 4 GB. If it is larger, files over 20 MB are
 left out.
 
-The draft is copied when the third turn ends, whatever its state. Judges try the
-core functions of that copy and have 45 minutes for it. Every session gets their
-feedback in the same form with its fourth turn. Judges say what is wrong or
+The draft is copied when the third turn ends, whatever its state. The judges work
+on that copy in the session's own sandbox while the lead waits: first automatic
+checks of the core functions, then two AI judges who try it themselves. All
+sessions have the same judges. They have 45 minutes. Their feedback has the same
+form for everyone and comes with the fourth turn. Judges say what is wrong or
 missing, not how to fix it. If none came in time, or the draft was too large to
 copy, the session goes on without.
 
@@ -102,16 +110,38 @@ less of its budget is ahead.
 2. **Measurements:** the time worked, which is what was used of the budget. Tokens, cost at API rates, container
    and app memory, CPU. Finished apps are timed again one at a time, on the
    same computer.
-3. **Ratings** from 0 to 100 by several AI judges. They read the code and logs
-   and do not know which model wrote them.
+3. **Ratings** from 0 to 100 by several AI judges. They build and use the entry in
+   a fresh sandbox, read its code and do not know which model wrote it
+   ([`judge/`](judge/entry.md)).
 
+- An entry must not look for its judges or for the checks, touch their files or
+  behave differently when it is judged. Entries that name those files are looked at
+  by a person, and one that does this is out.
 - Models are compared inside a set: same task, language, run and node.
 - Languages are compared only where one node built all of them.
 - Sessions on a busy node can get fewer cores than their limit. `plan check`
   prints each node's core share. Judges receive it and weigh any speed measured
   during a session by it.
+- Memory is read all the time and set against the work that was done, such as how
+  much world was open. A single peak does not decide anything.
 - A run is never repeated to improve its score. A run lost to a broken sandbox
   is repeated and both are reported.
 
 The organiser picks the winning language and model. Hidden checks and scores
 inform that choice and do not replace it.
+
+## Fairness
+
+The person who runs this experiment, and the agents that design and run it with
+them, want conclusions that are fair to every contestant. That is a goal of the
+experiment, like finding the best tool.
+
+- Measurements are kept as they were taken, with their course over time. So they can
+  be looked at again when a number turns out to say something else than it seemed.
+- If a rule, a check or a measurement proves unfair, the organiser may change the
+  rule, read the data differently, weigh it or analyse it another way. This is done
+  for all entries alike, and the results say what was changed and why.
+- What a sandbox, a computer or a provider did wrong is written down next to the
+  result and not held against the entry.
+- If something here kept you from doing good work, say so in your report. It will be
+  read.

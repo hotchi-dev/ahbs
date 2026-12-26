@@ -5,6 +5,9 @@
 //	launch check  [-node N] [-full]    test an empty sandbox on each node, or a full wave of them, without a model
 //	launch trial  -node N [-model M]   a two-minute rehearsal with each model, to test the whole path
 //	launch run    -wave W|-only IDS    run sessions, or pick up the ones that are running
+//	              -pace 8              with every time divided by 8, to try out a round
+//	launch judge  -wave W|-only IDS    have the saved entries of finished sessions judged
+//	launch scores                      write the judges' tables for the results PDF
 //	launch status                      where every session is
 //	launch open     ID                 show a session in the browser
 //	launch feedback ID FILE            give a session the judges' feedback on its draft
@@ -33,8 +36,9 @@ import (
 
 type options struct {
 	node, only, model string
-	wave              int
+	wave, pace        int
 	yes, keep, full   bool
+	drafts            bool
 }
 
 // launcher holds the plan and the place results go to.
@@ -54,7 +58,7 @@ func main() {
 
 func run() error {
 	if len(os.Args) < 2 {
-		return errors.New("usage: launch image|check|trial|run|status|open|feedback|finish (see the top of launch/main.go)")
+		return errors.New("usage: launch image|check|trial|run|judge|scores|status|open|feedback|finish (see the top of launch/main.go)")
 	}
 	l := &launcher{}
 	fs := flag.NewFlagSet("launch "+os.Args[1], flag.ExitOnError)
@@ -65,8 +69,10 @@ func run() error {
 	fs.StringVar(&l.only, "only", "", "only these sessions, separated by commas")
 	fs.StringVar(&l.model, "model", "", "only this model, by its short name")
 	fs.IntVar(&l.wave, "wave", 0, "the wave to run")
+	fs.IntVar(&l.pace, "pace", 0, "divide every time by this, to try out a round. For run only new sessions, for judge the default is the session's own")
 	fs.BoolVar(&l.yes, "yes", false, "really use the models")
 	fs.BoolVar(&l.full, "full", false, "check as many sandboxes at once as a wave has")
+	fs.BoolVar(&l.drafts, "draft", false, "judge the drafts, not the entries")
 	fs.BoolVar(&l.keep, "keep", false, "leave the sandboxes in place afterwards")
 	fs.Parse(os.Args[2:])
 	var err error
@@ -96,6 +102,10 @@ func run() error {
 		return l.trial(ctx)
 	case "run":
 		return l.run(ctx)
+	case "judge":
+		return l.judge(ctx)
+	case "scores":
+		return l.scores(ctx)
 	case "status":
 		return l.status(ctx)
 	case "open":

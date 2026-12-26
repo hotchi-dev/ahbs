@@ -30,6 +30,7 @@ import (
 // model requests, so the sandbox never has one, and only passes the models the
 // session may use. Web traffic may only go to public addresses.
 type gate struct {
+	judges  *gate          // with their own models and record
 	open    atomic.Int64   // requests to models under way
 	allowed []string       // models
 	deny    []string       // web hosts
@@ -183,6 +184,12 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "hello":
 	case "models":
 		g.model(w, r)
+	case "judge": // counted on their own, not as the lead's
+		if g.judges == nil {
+			http.Error(w, "there are no judges", http.StatusForbidden)
+			return
+		}
+		g.judges.model(w, r)
 	case "web":
 		g.web(w, r)
 	default:

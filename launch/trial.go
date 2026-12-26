@@ -146,7 +146,7 @@ func (l *launcher) check(ctx context.Context) error {
 		began := time.Now()
 		files := newSeed()
 		profile(files, m, l.Helpers[m.Short], l.hooks(ctx, m.Provider, files))
-		l.projectSeed(ctx, files, slot)
+		l.projectSeed(ctx, files, slot, 1)
 		pack, err := files.bytes()
 		if err != nil {
 			return err
@@ -335,7 +335,7 @@ func (l *launcher) trial(ctx context.Context) error {
 		s.turns = []turn{{round.Turn{}, question}, {round.Turn{Judged: true}, "Second message.\n\n{{feedback}}"},
 			{round.Turn{Max: 40 * time.Second}, "Third message. Run this command and wait until it ends, however long it takes: sleep 1200"},
 			{round.Turn{}, "Last message. The sleep is not needed any more, so do not start it again. Put the word osprey into the file last.txt in the project."}}
-		s.grace = 5 * time.Second
+		s.times.Grace = 5 * time.Second
 		if err := s.fresh(live, question, 10*time.Minute); err != nil {
 			return err
 		}
