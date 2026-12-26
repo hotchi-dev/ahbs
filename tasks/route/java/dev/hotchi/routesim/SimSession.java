@@ -71,6 +71,30 @@ public final class SimSession implements GameSession {
         }
         return items;
     }
+    private static Item item(int slot, String s) {
+        if (s.equals("-")) return null;
+        String[] v = s.split(",");
+        return new Item(slot, v[0], Integer.parseInt(v[1]), Integer.parseInt(v[2]));
+    }
+    @Override public Menu menu() {
+        String[] v = ask("menu");
+        var data = new ArrayList<Integer>();
+        if (!v[3].equals("-")) for (String s : v[3].split(",")) data.add(Integer.parseInt(s));
+        var slots = new ArrayList<Item>();
+        for (int i = 5; i < v.length; i++) {
+            int cut = v[i].indexOf(',');
+            slots.add(item(Integer.parseInt(v[i].substring(0, cut)), v[i].substring(cut + 1)));
+        }
+        return new Menu(Integer.parseInt(v[0]), v[1], Integer.parseInt(v[2]), data, slots, item(-1, v[4]));
+    }
+    @Override public List<Drop> drops(double x, double y, double z, double distance) {
+        var drops = new ArrayList<Drop>();
+        for (String s : ask("drops " + x + " " + y + " " + z + " " + distance)) {
+            String[] v = s.split(",");
+            drops.add(new Drop(Integer.parseInt(v[0]), v[1], Integer.parseInt(v[2]), d(v[3]), d(v[4]), d(v[5]), b(v[6])));
+        }
+        return drops;
+    }
     /**
      * Points block reads at another dimension of an imported world. The game has
      * no such call, so it is not part of {@link GameSession}. For import checks.
@@ -115,6 +139,8 @@ public final class SimSession implements GameSession {
         return yes("useon " + hand + text(" %d %d %d %s ", h.block().x(), h.block().y(), h.block().z(), h.face()) + h.x() + " " + h.y() + " " + h.z());
     }
     @Override public void releaseUse() {ask("release");}
+    @Override public boolean click(int menu, int slot, int button, ClickType type) {return yes("click " + menu + " " + slot + " " + button + " " + type);}
+    @Override public void closeMenu() {ask("close");}
     @Override public void tick() {ask("tick");player = null;}
 
     @Override public Map<String, Integer> waystones() {

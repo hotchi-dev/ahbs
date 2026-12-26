@@ -78,7 +78,8 @@ In a save, read the Waystones that the mod Waystones 21.1 for Minecraft 1.21.1 h
 
 The bot is a Java mod. Its route code must be able to run against your simulator
 exactly as it runs in the game: read blocks and player state on a client tick,
-set a goal, press keys, look, dig, place, and go on to the next tick.
+set a goal, press keys, look, dig, place, click slots to craft and smelt, find
+dropped items, and go on to the next tick.
 
 - [`GameSession`](java/dev/hotchi/routesim/GameSession.java) is that boundary.
   Its names and tick rules follow the bot's own input code and the Baritone pathfinder.
