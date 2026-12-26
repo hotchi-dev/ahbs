@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/hotchi-dev/ahbs/internal/round"
@@ -37,8 +36,11 @@ type gate struct {
 	dial    func(ctx context.Context, address string) (net.Conn, error)
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	log     func(kind string, line any)
-	room    *room
-	last    atomic.Pointer[time.Time] // when a model last finished an answer
+	room    *room // memory for requests
+	busy    *room // answers under way
+
+	mu   sync.Mutex
+	last time.Time // when a model last finished an answer
 }
 
 // room limits what one session's requests may hold in the launcher's memory,
@@ -52,9 +54,13 @@ type room struct {
 const (
 	largest     = 64 << 20  // one request
 	perSession  = 128 << 20 // all requests of a session together
+	mostAnswers = 48        // at the same time
 	mostRefused = 1000      // refusals and visits worth a line in the log
 	mostVisits  = 50000
+	longestName = 200 // in a log
 )
+
+func newRoom(n int64) *room { return &room{free: n, wake: make(chan struct{})} }
 
 func (r *room) take(ctx context.Context, n int64) error {
 	for {
@@ -109,7 +115,7 @@ func newGate(e round.Endpoint, key string, allowed, deny []string, dir string) (
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy, tr.DisableCompression = nil, true // so the meter can read the answers
-	g := &gate{allowed: allowed, room: &room{free: perSession, wake: make(chan struct{})}, dial: func(ctx context.Context, a string) (net.Conn, error) {
+	g := &gate{allowed: allowed, room: newRoom(perSession), busy: newRoom(mostAnswers), dial: func(ctx context.Context, a string) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, "tcp", a)
 	}, resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -192,17 +198,32 @@ type call struct {
 	Seconds float64
 	Bytes   int64
 	Tokens  *usage.Tokens `json:",omitempty"`
+	Cut     bool          `json:",omitempty"` // the session hung up before the end
 }
 
-// answered notes when the model was last at work for the session.
+// answer says whether this was a model at work, not a list or an estimate.
+func (c call) answer() bool {
+	return c.Model != "" && c.Status == http.StatusOK && !strings.Contains(strings.ToLower(c.Path), "count")
+}
+
+// answered notes when a model was last at work for the session.
 func (g *gate) answered(c call) {
-	if c.Tokens != nil {
-		end := c.At.Add(time.Duration(c.Seconds * float64(time.Second)))
-		if l := g.last.Load(); l == nil || end.After(*l) {
-			g.last.Store(&end)
+	if end := c.At.Add(time.Duration(c.Seconds * float64(time.Second))); c.answer() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if end.After(g.last) {
+			g.last = end
 		}
 	}
 }
+
+func (g *gate) lastAnswer() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.last
+}
+
+func short(s string) string { return s[:min(len(s), longestName)] }
 
 type counter struct {
 	http.ResponseWriter
@@ -222,13 +243,17 @@ func (c *counter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
 func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 	c := &counter{ResponseWriter: w, status: http.StatusOK}
-	l := call{At: time.Now().UTC(), Path: r.URL.Path}
+	l := call{At: time.Now().UTC(), Path: short(r.URL.Path)}
 	defer func() {
 		l.Status, l.Bytes, l.Seconds = c.status, c.n, time.Since(l.At).Seconds()
-		if c.meter.end(); c.meter.tokens != (usage.Tokens{}) {
-			l.Tokens = &c.meter.tokens
+		if l.answer() {
+			if t := c.meter.total(); t != (usage.Tokens{}) {
+				l.Tokens = &t
+			}
+			l.Cut = r.Context().Err() != nil
 			g.answered(l)
 		}
+		l.Model = short(l.Model)
 		g.log("models", l)
 	}()
 	if r.Method == http.MethodGet && (r.URL.Path == "/v1/models" || r.URL.Path == "/v1beta/models") {
@@ -236,7 +261,7 @@ func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m := gemini.FindStringSubmatch(r.URL.Path)
-	known := slices.Contains([]string{"/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/v1/responses/compact", "/v1/chat/completions"}, r.URL.Path)
+	known := slices.Contains([]string{"/v1/messages", "/v1/messages/count_tokens", "/v1/responses", "/v1/responses/compact"}, r.URL.Path)
 	if r.Method != http.MethodPost || !known && m == nil {
 		http.Error(c, "not available in this event", http.StatusNotFound)
 		return
@@ -267,21 +292,43 @@ func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Sending closes the body. An answer can take minutes, and needs no room.
-		r.Body, r.ContentLength = sent{bytes.NewReader(body), give}, int64(len(body))
+		r.Body, r.ContentLength = &sent{from: bytes.NewReader(body), done: give}, int64(len(body))
 	}
 	if !slices.Contains(g.allowed, l.Model) {
 		http.Error(c, "this session may only use "+strings.Join(g.allowed, ", "), http.StatusForbidden)
 		return
 	}
+	if g.busy.take(r.Context(), 1) != nil {
+		return
+	}
+	defer g.busy.give(1)
 	g.models.ServeHTTP(c, r)
 }
 
+// sent is a request body that lets go of its memory, and only then of the room
+// for it, as soon as it is on its way.
 type sent struct {
-	io.Reader
+	mu   sync.Mutex
+	from *bytes.Reader
 	done func()
 }
 
-func (s sent) Close() error { s.done(); return nil }
+func (s *sent) Read(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.from == nil {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	return s.from.Read(b)
+}
+
+func (s *sent) Close() error {
+	s.mu.Lock()
+	s.from = nil
+	s.mu.Unlock()
+	s.done()
+	return nil
+}
 
 // modelIn reads the top-level model field. A request that names two, in
 // whatever case, is refused: the service might not pick the one that was
@@ -371,9 +418,9 @@ func (g *gate) web(w http.ResponseWriter, r *http.Request) {
 		In, Out int64
 		Seconds float64
 	}
-	v := visit{At: time.Now().UTC(), Host: strings.TrimPrefix(r.URL.Path, "/")}
+	v := visit{At: time.Now().UTC(), Host: short(strings.TrimPrefix(r.URL.Path, "/"))}
 	defer func() { v.Seconds = time.Since(v.At).Seconds(); g.log("web", v) }()
-	addrs, err := g.reach(r.Context(), v.Host)
+	addrs, err := g.reach(r.Context(), strings.TrimPrefix(r.URL.Path, "/"))
 	if err != nil {
 		v.Problem = err.Error()
 		http.Error(w, v.Problem, http.StatusForbidden)

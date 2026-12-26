@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,11 +12,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/hotchi-dev/ahbs/internal/pipe"
 	"github.com/hotchi-dev/ahbs/internal/round"
+	"github.com/hotchi-dev/ahbs/internal/whole"
 	"github.com/hotchi-dev/ahbs/usage"
 )
 
@@ -33,9 +36,10 @@ type record struct {
 	ID, Node, Sandbox, Image, Commit        string
 	Task, Language, Model, Provider, Effort string
 	Repeat, Wave                            int
-	Status                                  string // starting, running, saving, done
-	Thread                                  string `json:",omitempty"`
-	Started                                 *time.Time
+	Status                                  string     // starting, running, saving, done
+	Thread                                  string     `json:",omitempty"`
+	Sent                                    *time.Time `json:",omitempty"` // the prompt, by this computer's clock
+	Started                                 *time.Time `json:",omitempty"` // the same by the clock in the sandbox
 	Idle                                    *time.Time `json:",omitempty"` // the lead stopped working
 	Ended                                   *time.Time `json:",omitempty"`
 	Worked                                  string     `json:",omitempty"` // from the prompt to the last answer of a model
@@ -51,11 +55,13 @@ type session struct {
 	sandbox
 	round.Slot
 	record
-	dir   string
-	lock  *os.File
-	temp  bool // not part of the round
-	quiet int  // looks in a row that found nothing running
-	gate  *gate
+	dir      string
+	lock     *os.File
+	unlink   context.CancelFunc // of the connection that is up
+	fetching atomic.Bool        // the draft
+	temp     bool               // not part of the round
+	quiet    int                // looks in a row that found nothing running
+	gate     *gate
 }
 
 func (l *launcher) dir(id string) string { return filepath.Join(l.results, "sessions", id) }
@@ -63,8 +69,7 @@ func (l *launcher) dir(id string) string { return filepath.Join(l.results, "sess
 func (s *session) save() error {
 	s.Seen = time.Now().UTC()
 	b, _ := json.MarshalIndent(s.record, "", "  ")
-	p := filepath.Join(s.dir, "run.json")
-	return errors.Join(os.WriteFile(p+".part", append(b, '\n'), 0o600), os.Rename(p+".part", p))
+	return whole.Write(s.path("run.json"), append(b, '\n'), 0o600)
 }
 
 func (s *session) say(f string, a ...any) {
@@ -129,8 +134,17 @@ func (l *launcher) session(ctx context.Context, slot round.Slot, key string, emp
 	return s, err
 }
 
-// connect keeps the sandbox linked to its gate until ctx ends.
+// connect keeps the sandbox linked to its gate until ctx ends, or until it is
+// called again.
 func (s *session) connect(ctx context.Context) {
+	if s.unlink != nil {
+		s.unlink()
+	}
+	ctx, s.unlink = context.WithCancel(ctx)
+	go s.serve(ctx)
+}
+
+func (s *session) serve(ctx context.Context) {
 	for ctx.Err() == nil {
 		c := s.exec(ctx, boxBin, "pipe")
 		in, e1 := c.StdinPipe()
@@ -186,7 +200,11 @@ func (s *session) begin(ctx context.Context, text string, draft, end time.Durati
 	if err != nil {
 		return err
 	}
-	s.Started = st.Started
+	now := time.Now().UTC()
+	s.Started, s.Sent = st.Started, &now
+	if err := s.save(); err != nil {
+		return err
+	}
 	c := s.t3(ctx, "thread", "start", "/work/project", "-", "--title", s.sandbox.id, "--provider", s.record.Provider, "--model", s.record.Model,
 		"--option", s.Slot.Model.Option+"="+s.record.Effort, "--json")
 	c.Stdin = strings.NewReader(text)
@@ -302,6 +320,11 @@ func (s *session) have(n string) bool {
 // watch looks after a running session until it is over and says why it ended.
 func (s *session) watch(ctx context.Context) (why string, err error) {
 	lost := time.Time{}
+	defer func() { // the draft may still be on its way
+		for s.fetching.Load() {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -326,12 +349,17 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 		if s.have("finish") {
 			return "ended by the organiser", nil
 		}
-		if slices.Contains(st.Copied, "draft") && !s.have("draft.tar.gz") { // the judges are waiting for it
-			if err := s.fetch(ctx, s.path("draft.tar.gz"), "cat", "/var/ahbs/draft.tar.gz"); err != nil {
-				s.say("%v", err)
-			} else {
-				s.say("the draft is ready for the judges: %s", s.path("draft.tar.gz"))
-			}
+		if slices.Contains(st.Copied, "draft") && !s.have("draft.tar.gz") && s.fetching.CompareAndSwap(false, true) {
+			go func() { // on the side: a large one takes minutes, and the session goes on
+				defer s.fetching.Store(false)
+				ctx, stop := context.WithTimeout(ctx, 15*time.Minute)
+				defer stop()
+				if err := s.fetch(ctx, s.path("draft.tar.gz"), "cat", "/var/ahbs/draft.tar.gz"); err != nil {
+					s.say("%v", err)
+				} else {
+					s.say("the draft is ready for the judges: %s", s.path("draft.tar.gz"))
+				}
+			}()
 		}
 		t, _, err := s.thread(ctx, 1)
 		if err != nil {
@@ -351,7 +379,7 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 		} else if done != "" {
 			return done, nil
 		}
-		s.Worked = s.worked(st.End)
+		s.Worked = s.worked()
 		if err := s.save(); err != nil {
 			s.say("%v", err) // a full disk here must not end a session there
 		}
@@ -368,6 +396,10 @@ func (s *session) step(ctx context.Context, st boxState, t thread) (done string,
 		return "", nil // box ends it
 	}
 	notes, err := os.ReadFile(s.path("feedback.md"))
+	if err == nil && s.Feedback == "" && !s.inTime(st) {
+		s.Feedback = "too late"
+		s.say("feedback came after its half hour and is not passed on")
+	}
 	if err == nil && s.Feedback == "" && slices.Contains(st.Copied, "draft") {
 		// The clock tells a working lead about this file on its next turn.
 		if err := s.write(ctx, bytes.NewReader(notes), "sh", "-c", "cat > "+feedbackPath+".part && chmod 644 "+feedbackPath+".part && mv "+feedbackPath+".part "+feedbackPath); err != nil {
@@ -406,6 +438,13 @@ func (s *session) step(ctx context.Context, st boxState, t thread) (done string,
 	return "", nil
 }
 
+// inTime says whether the judges handed in their notes before the time for that
+// was over. When they are delivered, which can be later, does not matter.
+func (s *session) inTime(st boxState) bool {
+	i, err := os.Stat(s.path("feedback.md"))
+	return err == nil && !i.ModTime().After(st.Draft.Add(feedbackFor))
+}
+
 // logs packs the harness's and T3 Code's own records, for the judges.
 const logs = `cd /home/agent || exit 1
 set --
@@ -414,16 +453,17 @@ exec tar --exclude='*/secrets' --exclude='*token*' --warning=no-file-changed -cz
 
 // collect ends the session and saves it. Without the entry, the trace and what
 // box noted there is no result, so their absence is an error. The rest comes
-// from folders the agent could have damaged, and is only noted when missing.
-func (s *session) collect(ctx context.Context) error {
+// from folders the agent could have damaged. When it is missing, the session
+// counts as saved, but short is set and its sandbox must stay.
+func (s *session) collect(ctx context.Context) (short bool, err error) {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
 	defer stop()
 	st, err := s.ctl(ctx, "finish")
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !slices.Contains(st.Copied, "entry") {
-		return fmt.Errorf("the entry could not be copied: %s", strings.Join(st.Errors, "; "))
+		return false, fmt.Errorf("the entry could not be copied: %s", strings.Join(st.Errors, "; "))
 	}
 	must := []string{"entry.tar.gz", "resources.jsonl", "state.json"}
 	if slices.Contains(st.Copied, "draft") && !s.have("draft.tar.gz") {
@@ -431,15 +471,18 @@ func (s *session) collect(ctx context.Context) error {
 	}
 	for _, n := range must {
 		if err := s.fetch(ctx, s.path(n), "cat", "/var/ahbs/"+n); err != nil {
-			return err
+			return false, err
 		}
 	}
 	s.Notes = nil
 	for _, e := range st.Errors {
 		s.Notes = append(s.Notes, "box: "+e)
 	}
-	if st.Draft != nil && st.End != nil && time.Now().After(*st.Draft) && !s.have("draft.tar.gz") {
+	if st.Draft != nil && time.Now().After(*st.Draft) && !s.have("draft.tar.gz") {
 		s.Notes = append(s.Notes, "there is no draft")
+	}
+	if n := gaps(s.path("resources.jsonl")); n != "" {
+		s.Notes = append(s.Notes, n)
 	}
 	for n, argv := range map[string][]string{
 		"usage.json":   {"/opt/ahbs/clock", "usage"},
@@ -454,16 +497,42 @@ func (s *session) collect(ctx context.Context) error {
 		}
 		if err != nil {
 			if _, e := s.status(ctx); e != nil {
-				return errors.Join(err, e) // the connection, not the file
+				return false, errors.Join(err, e) // the connection, not the file
 			}
+			short = true
 			s.Notes = append(s.Notes, err.Error())
 		}
 	}
-	return s.count()
+	return short, s.count()
 }
 
-// count writes metered.json, the tokens and cost the launcher saw itself, and
-// compares them with what the harness wrote down.
+// gaps says when the trace has fewer samples than seconds.
+func gaps(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return err.Error()
+	}
+	defer f.Close()
+	var first, last time.Time
+	n := 0
+	for in := bufio.NewScanner(f); in.Scan(); {
+		var v struct{ At time.Time }
+		if json.Unmarshal(in.Bytes(), &v) == nil && !v.At.IsZero() {
+			if n++; first.IsZero() {
+				first = v.At
+			}
+			last = v.At
+		}
+	}
+	if span := last.Sub(first).Seconds(); n < 2 || float64(n) < span*0.95-3 {
+		return fmt.Sprintf("the trace has %d samples for %.0f seconds", n, span)
+	}
+	return ""
+}
+
+// count writes metered.json, the tokens and cost the launcher saw itself. It
+// has the shape of usage.json, the harness's own count. Only the harness knows
+// what helpers used, so that part comes from there, if the totals agree.
 func (s *session) count() error {
 	cs, err := calls(s.path("models.jsonl"))
 	if err != nil {
@@ -476,31 +545,43 @@ func (s *session) count() error {
 	}
 	r := metered(cs)
 	mine := file{r, r.Total(), usage.Pinned.Source + ", " + usage.Pinned.Fetched}
-	b, _ := json.MarshalIndent(mine, "", "  ")
-	if err := os.WriteFile(s.path("metered.json"), append(b, '\n'), 0o600); err != nil {
-		return err
-	}
-	var theirs file
-	if b, err := os.ReadFile(s.path("usage.json")); err == nil && json.Unmarshal(b, &theirs) == nil {
-		x, y := mine.Total.Input()+mine.Total.Output, theirs.Total.Input()+theirs.Total.Output
-		if diff := max(x-y, y-x); diff*50 > x {
-			s.Notes = append(s.Notes, fmt.Sprintf("the harness counted %d tokens, the launcher %d", y, x))
+	unknown, cut := 0, 0
+	for _, c := range cs {
+		if c.answer() && c.Cut {
+			cut++
+		} else if c.answer() && c.Tokens == nil {
+			unknown++
 		}
 	}
-	return nil
+	if unknown > 0 {
+		s.Notes = append(s.Notes, fmt.Sprintf("%d of %d answers came without a token count", unknown, len(cs)))
+	}
+	if cut > 0 {
+		s.Notes = append(s.Notes, fmt.Sprintf("%d of %d answers were broken off by the session, so their last tokens are not counted", cut, len(cs)))
+	}
+	var theirs file
+	if b, err := os.ReadFile(s.path("usage.json")); err != nil || json.Unmarshal(b, &theirs) != nil {
+		s.Notes = append(s.Notes, "what helpers used is unknown")
+	} else {
+		x, y := mine.Total.Input()+mine.Total.Output, theirs.Total.Input()+theirs.Total.Output
+		if diff := max(x-y, y-x); diff*50 > x {
+			s.Notes = append(s.Notes, fmt.Sprintf("the harness counted %d tokens, the launcher %d, so what helpers used is unknown", y, x))
+		} else {
+			mine.Sessions, mine.Helpers, mine.Total.Helper = theirs.Sessions, theirs.Helpers, theirs.Total.Helper
+		}
+	}
+	b, _ := json.MarshalIndent(mine, "", "  ")
+	return whole.Write(s.path("metered.json"), append(b, '\n'), 0o600)
 }
 
 // worked is the time from the prompt to the last answer of a model, within the
-// limit. It does not depend on when anybody looked.
-func (s *session) worked(end *time.Time) string {
-	last := s.gate.last.Load()
-	if last == nil || s.Started == nil {
+// limit, all by this computer's clock.
+func (s *session) worked() string {
+	last := s.gate.lastAnswer()
+	if s.Sent == nil || last.Before(*s.Sent) {
 		return ""
 	}
-	if end != nil && last.After(*end) {
-		last = end
-	}
-	return last.Sub(*s.Started).Round(time.Second).String()
+	return min(last.Sub(*s.Sent), time.Duration(s.l.Hours)*time.Hour).Round(time.Second).String()
 }
 
 // close saves the session, removes its sandbox and writes the last record. If
@@ -513,9 +594,10 @@ func (s *session) close(ctx context.Context, why string) error {
 	if err := s.save(); err != nil {
 		return err
 	}
+	var short bool
 	var err error
 	for try := range 5 {
-		if err = s.collect(ctx); err == nil || ctx.Err() != nil {
+		if short, err = s.collect(ctx); err == nil || ctx.Err() != nil {
 			break
 		}
 		s.say("saving failed: %v", err)
@@ -530,21 +612,20 @@ func (s *session) close(ctx context.Context, why string) error {
 		s.save()
 		return fmt.Errorf("%s stays because it could not be saved. Run the same command to try again: %w", s.name(), err)
 	}
-	var end *time.Time
-	if s.Started != nil {
-		e := s.Started.Add(time.Duration(s.l.Hours) * time.Hour)
-		end = &e
-	}
-	s.Status, s.Worked = "done", s.worked(end)
+	s.Status, s.Worked = "done", s.worked()
 	for _, n := range s.Notes {
 		s.say("note: %s", n)
 	}
-	if s.l.keep {
-		s.say("saved, sandbox kept")
-		return s.save()
-	}
 	if err := s.save(); err != nil {
 		return err
+	}
+	switch {
+	case s.l.keep:
+		s.say("saved, sandbox kept")
+		return nil
+	case short:
+		s.say("saved, but not all of it. %s is stopped and kept, so you can look", s.name())
+		return s.halt(ctx)
 	}
 	if err := s.remove(ctx); err != nil {
 		return fmt.Errorf("saved, but %s could not be removed: %w", s.name(), err)

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,6 +67,13 @@ const everything = `cat /proc/[0-9]*/environ 2>/dev/null
 find /home/agent /work /run /var/ahbs /tmp /root /opt/ahbs -path /opt/ahbs/t3-runtime -prune -o -type f -size -4M -print0 2>/dev/null | xargs -0 cat 2>/dev/null
 true`
 
+// busy changes first and second in turn, for as long as it lives. The large
+// file makes copying take seconds. A number is written in one piece, so a copy
+// never sees half of one.
+const busy = `cd /work/project && head -c 60M /dev/urandom > large
+i=0; echo 0 > first; echo 0 > second
+(while :; do i=$((i+1)); echo $i > .n && mv .n first; echo $i > .n && mv .n second; done) >/dev/null 2>&1 &`
+
 // check tests a sandbox on every node without using a model. With -full it
 // starts as many as a wave would, all at once.
 func (l *launcher) check(ctx context.Context) error {
@@ -102,14 +110,14 @@ func (l *launcher) check(ctx context.Context) error {
 		files := newSeed()
 		profile(files, m, l.Helpers[m.Short], l.hooks(ctx, m.Provider, files))
 		l.projectSeed(ctx, files, slot)
-		b, err := files.bytes()
+		pack, err := files.bytes()
 		if err != nil {
 			return err
 		}
-		if err := s.setup(live, b); err != nil {
+		if err := s.setup(live, pack); err != nil {
 			return err
 		}
-		go s.connect(live)
+		s.connect(live)
 		s.say("T3 Code is up after %.0f s", time.Since(began).Seconds())
 		out, err := output(s.exec(ctx, "sh", "-c", limits))
 		if err != nil {
@@ -133,19 +141,40 @@ func (l *launcher) check(ctx context.Context) error {
 			return errors.New("the model key is inside the sandbox")
 		}
 		s.say("no key in the sandbox")
-		// The end of a session, with a time limit of seconds.
+		// The end of a session, with a time limit of seconds. A program changes
+		// two files all the time. Copies of a project that stands still agree.
+		if _, err := output(s.agent(ctx, "sh", "-c", busy)); err != nil {
+			return err
+		}
 		if _, err := output(s.agent(ctx, "/opt/ahbs/clock", "start", "-project", "/work/project")); err != nil {
 			return err
 		}
 		if _, err := s.ctl(ctx, "start?draft=1s&end=2s"); err != nil {
 			return err
 		}
-		time.Sleep(5 * time.Second)
-		if st, err := s.status(ctx); err != nil || !slices.Equal(st.Copied, []string{"draft", "entry"}) {
-			return fmt.Errorf("draft and entry were not copied in time: %+v %v", st, err)
+		var st boxState
+		for range 40 {
+			time.Sleep(time.Second)
+			if st, err = s.status(ctx); err == nil && len(st.Copied) == 2 {
+				break
+			}
 		}
-		if err := s.collect(ctx); err != nil {
+		if !slices.Contains(st.Copied, "draft") || !slices.Contains(st.Copied, "entry") || len(st.Errors) > 0 {
+			return fmt.Errorf("draft and entry were not copied: %+v %v", st, err)
+		}
+		// The agent went on after the copy, for its last report.
+		if out, err := output(s.agent(ctx, "sh", "-c", "x=$(cat first); sleep 1; [ \"$x\" != \"$(cat first)\" ] && echo yes")); err != nil || out != "yes" {
+			return fmt.Errorf("the agent did not go on after the copy: %q %v", out, err)
+		}
+		if _, err := s.collect(ctx); err != nil {
 			return err
+		}
+		one, e1 := inside(s.path("entry.tar.gz"), "project/first")
+		two, e2 := inside(s.path("entry.tar.gz"), "project/second")
+		a, e3 := strconv.Atoi(strings.TrimSpace(one))
+		b, e4 := strconv.Atoi(strings.TrimSpace(two))
+		if err := errors.Join(e1, e2, e3, e4); err != nil || a-b < 0 || a-b > 1 {
+			return fmt.Errorf("the project changed while the entry was copied: %q and %q, %v", one, two, err)
 		}
 		if out, err := output(s.exec(ctx, "sh", "-c", "ps -o pid= -u 10001 | wc -l")); err != nil || out != "0" {
 			return fmt.Errorf("%s processes of the agent survived the end: %v", out, err)

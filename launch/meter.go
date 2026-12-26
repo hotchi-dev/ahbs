@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"strings"
 
@@ -14,19 +15,32 @@ import (
 // meter reads the token counts out of a model's reply as it passes. The agent
 // can edit what its harness wrote down, but not this.
 type meter struct {
+	kind    byte // of the reply: 0 not known yet, 's' a stream, 'j' one piece of JSON
 	line    []byte
-	lost    bool  // the current line was too long to look at
+	lost    bool  // what is in line has become too long to look at
 	written int64 // to the cache in all. The last message of a reply repeats this without the split
 	tokens  usage.Tokens
 }
 
-const longestLine = 32 << 20 // a reply that is not streamed is one line
+const longest = 8 << 20 // of a message in a stream, or of a reply in one piece
 
 func (m *meter) Write(b []byte) (int, error) {
 	n := len(b)
+	if m.kind == 0 {
+		b = bytes.TrimLeft(b, " \r\n\t")
+		if len(b) == 0 {
+			return n, nil
+		}
+		if m.kind = 's'; b[0] == '{' || b[0] == '[' {
+			m.kind = 'j'
+		}
+	}
 	for len(b) > 0 {
-		part, rest, ended := bytes.Cut(b, []byte("\n"))
-		if m.lost = m.lost || len(m.line)+len(part) > longestLine; m.lost {
+		part, rest, ended := b, []byte(nil), false
+		if m.kind == 's' {
+			part, rest, ended = bytes.Cut(b, []byte("\n"))
+		}
+		if m.lost = m.lost || len(m.line)+len(part) > longest; m.lost {
 			m.line = nil
 		} else {
 			m.line = append(m.line, part...)
@@ -39,31 +53,40 @@ func (m *meter) Write(b []byte) (int, error) {
 	return n, nil
 }
 
-// end looks at a finished line. Counts repeat and grow within one reply, so
+func (m *meter) total() usage.Tokens { m.end(); return m.tokens }
+
+// end looks at a finished message. Counts repeat and grow within one reply, so
 // the largest of each is the total.
 func (m *meter) end() {
-	l := bytes.TrimSpace(m.line)
-	m.line, m.lost = m.line[:0], false
-	l = bytes.TrimSpace(bytes.TrimPrefix(l, []byte("data:")))
-	if !bytes.Contains(l, []byte(`"usage`)) || l[0] != '{' {
+	l := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(m.line), []byte("data:")))
+	if m.line, m.lost = m.line[:0], false; !bytes.Contains(l, []byte(`"usage`)) {
 		return
 	}
-	var v struct {
+	type message struct {
 		counts
 		Message, Response *counts // where Anthropic and OpenAI put them in a stream
 	}
-	if json.Unmarshal(l, &v) != nil {
+	all := make([]message, 1)
+	var err error
+	if l[0] == '[' { // Google, when asked for a stream without alt=sse
+		err = json.Unmarshal(l, &all)
+	} else {
+		err = json.Unmarshal(l, &all[0])
+	}
+	if err != nil {
 		return
 	}
-	for _, c := range []*counts{&v.counts, v.Message, v.Response} {
-		if c == nil {
-			continue
+	for _, v := range all {
+		for _, c := range []*counts{&v.counts, v.Message, v.Response} {
+			if c == nil {
+				continue
+			}
+			t, o := c.tokens(), &m.tokens
+			m.written = max(m.written, t.CacheWrite+t.CacheWriteLong)
+			o.Fresh, o.CacheRead, o.CacheWriteLong = max(o.Fresh, t.Fresh), max(o.CacheRead, t.CacheRead), max(o.CacheWriteLong, t.CacheWriteLong)
+			o.CacheWrite = m.written - o.CacheWriteLong
+			o.Output, o.Reasoning = max(o.Output, t.Output), max(o.Reasoning, t.Reasoning)
 		}
-		t, o := c.tokens(), &m.tokens
-		m.written = max(m.written, t.CacheWrite+t.CacheWriteLong)
-		o.Fresh, o.CacheRead, o.CacheWriteLong = max(o.Fresh, t.Fresh), max(o.CacheRead, t.CacheRead), max(o.CacheWriteLong, t.CacheWriteLong)
-		o.CacheWrite = m.written - o.CacheWriteLong
-		o.Output, o.Reasoning = max(o.Output, t.Output), max(o.Reasoning, t.Reasoning)
 	}
 }
 
@@ -108,7 +131,8 @@ func (c *counts) tokens() (t usage.Tokens) {
 	return
 }
 
-// calls reads models.jsonl. A last line that was cut off is left out.
+// calls reads models.jsonl. A line that is damaged, like a last one that was
+// cut off, is left out: it must not keep a session from being saved.
 func calls(path string) (out []call, err error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -118,15 +142,20 @@ func calls(path string) (out []call, err error) {
 		return nil, err
 	}
 	defer f.Close()
-	in := bufio.NewScanner(f)
-	in.Buffer(nil, 1<<20)
-	for in.Scan() {
+	in := bufio.NewReader(f)
+	for {
+		l, err := in.ReadBytes('\n')
 		var c call
-		if json.Unmarshal(in.Bytes(), &c) == nil {
+		if json.Unmarshal(l, &c) == nil {
 			out = append(out, c)
 		}
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
 	}
-	return out, in.Err()
 }
 
 // metered prices what the launcher counted.

@@ -19,14 +19,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/hotchi-dev/ahbs/internal/pipe"
+	"github.com/hotchi-dev/ahbs/internal/whole"
 )
 
 // grace is how long a session may still talk after its last tool call.
-const grace = 5 * time.Minute
+var grace = 5 * time.Minute
 
 // State is what `box ctl status` prints. It survives a restart of box.
 type State struct {
@@ -45,10 +47,12 @@ type box struct {
 	mu     sync.Mutex
 	st     State
 	link   http.RoundTripper
-	up     chan struct{} // closed while a launcher is connected
-	drafts sync.Mutex    // held while the draft is copied
-	ending sync.Mutex    // held while the entry is copied
-	start  sync.Once     // T3 Code
+	conn   *pipe.Conn     // the one link uses
+	up     chan struct{}  // closed while a launcher is connected
+	drafts sync.Mutex     // held while the draft is copied
+	ending sync.Mutex     // held while the entry is copied
+	tasks  sync.WaitGroup // copies and the end, which run on the side
+	start  sync.Once      // T3 Code
 }
 
 func serve(ctx context.Context) error {
@@ -138,8 +142,7 @@ func (b *box) set(f func(*State)) {
 	defer b.mu.Unlock()
 	f(&b.st)
 	raw, _ := json.MarshalIndent(b.st, "", "  ")
-	p := filepath.Join(varDir, "state.json")
-	if err := errors.Join(os.WriteFile(p+".part", raw, 0o600), os.Rename(p+".part", p)); err != nil {
+	if err := whole.Write(filepath.Join(varDir, "state.json"), raw, 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, "box:", err)
 	}
 }
@@ -184,15 +187,19 @@ func (b *box) serveLink(c *pipe.Conn) {
 	}
 	r.Body.Close()
 	b.mu.Lock()
+	old := b.conn
 	if b.link == nil {
 		close(b.up)
 	}
-	b.link = t
+	b.link, b.conn = t, c
 	b.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
 	<-c.Done()
 	b.mu.Lock()
-	if b.link == t {
-		b.link, b.up = nil, make(chan struct{})
+	if b.conn == c {
+		b.link, b.conn, b.up = nil, nil, make(chan struct{})
 	}
 	b.mu.Unlock()
 }
@@ -310,10 +317,21 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(b.get())
 }
 
-// times copies the project when it is due and ends the session. The draft is
-// copied on the side: however long that takes, it must not move the end.
+// The time a copy may take. The agent stands still for that of the entry.
+var (
+	draftTime = 10 * time.Minute
+	entryTime = 10 * time.Minute
+	slimTime  = 5 * time.Minute
+)
+
+// largest is the most a copy may have. The launcher takes a little more.
+var largest int64 = 4 << 30
+
+// times starts the copies when they are due and ends the session. It does not
+// wait for a copy itself, so none can hold up what comes after it.
 func (b *box) times(ctx context.Context) {
-	drafting := false
+	var draft, entry, end atomic.Bool // under way
+	next := time.Time{}
 	for tick := time.NewTicker(200 * time.Millisecond); ; {
 		select {
 		case <-ctx.Done():
@@ -324,15 +342,15 @@ func (b *box) times(ctx context.Context) {
 		if s.Started == nil || s.Stopped {
 			continue
 		}
-		if !drafting && now.After(*s.Draft) && now.Before(*s.End) && !slices.Contains(s.Copied, "draft") {
-			drafting = true
-			go b.draft()
+		if now.After(*s.Draft) && now.Before(*s.End) && now.After(next) && !slices.Contains(s.Copied, "draft") && draft.CompareAndSwap(false, true) {
+			next = now.Add(30 * time.Second) // when this one fails
+			b.tasks.Go(func() { b.draft(); draft.Store(false) })
 		}
-		if now.After(*s.End) && !slices.Contains(s.Copied, "entry") {
-			b.entry()
+		if now.After(*s.End) && entry.CompareAndSwap(false, true) {
+			b.tasks.Go(b.entry)
 		}
-		if now.After(s.End.Add(grace)) {
-			b.finish()
+		if now.After(s.End.Add(grace)) && end.CompareAndSwap(false, true) {
+			b.tasks.Go(b.finish)
 		}
 	}
 }
@@ -340,7 +358,9 @@ func (b *box) times(ctx context.Context) {
 func (b *box) draft() {
 	b.drafts.Lock()
 	defer b.drafts.Unlock()
-	b.snapshot("draft")
+	if !slices.Contains(b.get().Copied, "draft") {
+		b.copy("draft", false, draftTime)
+	}
 }
 
 // entry copies the project while every process of the agent stands still, so
@@ -352,59 +372,106 @@ func (b *box) entry() {
 	if slices.Contains(b.get().Copied, "entry") {
 		return
 	}
-	hold()
-	defer signalAgent(syscall.SIGCONT)
-	b.snapshot("entry")
+	held, left := hold()
+	defer func() {
+		for _, p := range held {
+			syscall.Kill(p, syscall.SIGCONT)
+		}
+	}()
+	if left > 0 {
+		b.trouble("copy the entry", fmt.Errorf("%d processes went on during the copy", left))
+	}
+	if !b.copy("entry", false, entryTime) && b.copy("entry", true, slimTime) {
+		b.trouble("copy the entry", errors.New("files over 20 MB were left out"))
+	}
 }
 
+// finish ends the session: first the entry, which has a time limit, then the
+// agent, whatever else is going on.
 func (b *box) finish() {
 	b.entry()
-	b.drafts.Lock() // a draft that is still being copied is finished first
-	defer b.drafts.Unlock()
 	b.set(func(s *State) { s.Stopped = true })
 	killAgent()
+	b.drafts.Lock() // the caller may want the draft next
+	b.drafts.Unlock()
 }
 
-var skip = []string{"node_modules", "target", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache"}
-
-// snapshot copies the project, without what a build restores. It counts as
-// done only when the whole archive is there.
-func (b *box) snapshot(name string) {
-	for try := range 3 {
-		err := pack(filepath.Join(varDir, name+".tar.gz"))
-		if err == nil {
-			b.set(func(s *State) { s.Copied = append(s.Copied, name) })
-			return
-		}
+// copy packs the project once and says whether the whole archive is there.
+func (b *box) copy(name string, slim bool, limit time.Duration) bool {
+	ctx, stop := context.WithTimeout(context.Background(), limit)
+	defer stop()
+	said, err := pack(ctx, filepath.Join(varDir, name+".tar.gz"), slim)
+	if err != nil {
 		b.trouble("copy the "+name, err)
-		time.Sleep(time.Duration(try) * time.Second)
+		return false
 	}
+	if said != "" && name == "entry" { // files come and go while the draft is copied
+		b.trouble("copy the entry", errors.New(said))
+	}
+	b.set(func(s *State) { s.Copied = append(s.Copied, name) })
+	return true
 }
 
-// pack writes the project to dst. tar runs with the agent's rights, so links
-// in the project lead nowhere the agent could not go.
-func pack(dst string) error {
+// packing leaves out what a build restores and, when $2 is set, large files.
+const packing = `set -o pipefail
+cd "$1" || exit 9
+find "$3" \( -name node_modules -o -name target -o -name .venv -o -name venv -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache \) -prune \
+  -o \( -type d -o -type l -o -type f $2 \) -print0 | tar --null --no-recursion --files-from=- --warning=no-file-changed --ignore-failed-read -cz`
+
+type limit struct {
+	w    io.Writer
+	left int64
+}
+
+func (l *limit) Write(b []byte) (int, error) {
+	if l.left -= int64(len(b)); l.left < 0 {
+		return 0, errors.New("it is too large")
+	}
+	return l.w.Write(b)
+}
+
+// pack writes the project to dst and returns what tar had to say. It runs with
+// the agent's rights, so links in the project lead nowhere the agent could not
+// go.
+func pack(ctx context.Context, dst string, slim bool) (string, error) {
 	f, err := os.OpenFile(dst+".part", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return "", err
 	}
-	args := []string{"/usr/bin/tar", "-C", filepath.Dir(work), "--warning=no-file-changed", "--ignore-failed-read"}
-	for _, s := range skip {
-		args = append(args, "--exclude="+s)
+	size := ""
+	if slim {
+		size = "-size -20000k"
 	}
-	c := command(context.Background(), append(args, "-cz", filepath.Base(work))...)
-	c.Env = []string{"PATH=" + systemPath}
+	c := command(ctx, "/bin/bash", "-c", strings.Replace(packing, "$2", size, 1), "pack", filepath.Dir(work), "", filepath.Base(work))
+	c.Env, c.Dir = []string{"PATH=" + systemPath, "LC_ALL=C.UTF-8"}, "/"
+	if c.SysProcAttr == nil {
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	}
+	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) } // tar and find as well
+	c.WaitDelay = 2 * time.Second
 	var errs bytes.Buffer
-	c.Stdout, c.Stderr = f, &errs
-	err = c.Run()
+	c.Stdout, c.Stderr = &limit{f, largest}, &limit{&errs, 1 << 20}
+	if err = c.Start(); err == nil {
+		ours.Store(c.Process.Pid, true)
+		err = c.Wait()
+		ours.Delete(c.Process.Pid)
+	}
 	if x := new(exec.ExitError); errors.As(err, &x) && x.ExitCode() == 1 {
 		err = nil // a file changed while it was read
 	}
-	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
-		return fmt.Errorf("%w: %s", err, bytes.TrimSpace(errs.Bytes()[:min(errs.Len(), 300)]))
+	said := string(bytes.TrimSpace(errs.Bytes()[:min(errs.Len(), 300)]))
+	if ctx.Err() != nil {
+		err = errors.New("it took too long")
 	}
-	return os.Rename(dst+".part", dst)
+	if err = whole.Finish(f, dst, err); err != nil {
+		return "", fmt.Errorf("%w: %s", err, said)
+	}
+	return said, nil
 }
+
+// ours has the sessions, in the sense of the kernel, of copies under way. They
+// have the agent's user but are not the agent.
+var ours sync.Map
 
 // t3 keeps T3 Code running. Its log can hold a pairing link, so only root
 // reads it.
@@ -448,7 +515,7 @@ func listening(limit time.Duration) error {
 }
 
 // agents lists the agent's processes. With moving set it leaves out those that
-// have ended or stand still.
+// stand still.
 func agents(moving bool) (pids []int) {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
@@ -461,10 +528,14 @@ func agents(moving bool) (pids []int) {
 		}
 		b, err := os.ReadFile(d + "/stat")
 		end := bytes.LastIndexByte(b, ')')
-		if err != nil || end < 0 || end+2 >= len(b) {
+		if err != nil || end < 0 {
 			continue
 		}
-		if state := b[end+2]; state == 'Z' || state == 'X' || moving && state == 'T' {
+		f := strings.Fields(string(b[end+1:])) // state, parent, group, session
+		if len(f) < 4 || f[0] == "Z" || f[0] == "X" || moving && f[0] == "T" {
+			continue
+		}
+		if sid, _ := strconv.Atoi(f[3]); isOurs(sid) {
 			continue
 		}
 		if pid, err := strconv.Atoi(filepath.Base(d)); err == nil {
@@ -474,6 +545,8 @@ func agents(moving bool) (pids []int) {
 	return
 }
 
+func isOurs(sid int) bool { _, ok := ours.Load(sid); return ok }
+
 func signalAgent(sig syscall.Signal) {
 	if os.Getuid() == 0 {
 		for _, p := range agents(false) {
@@ -482,15 +555,21 @@ func signalAgent(sig syscall.Signal) {
 	}
 }
 
-// hold stops the agent's processes. One that starts while it looks is caught
-// by the next look.
-func hold() {
-	for end := time.Now().Add(5 * time.Second); os.Getuid() == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		left := agents(true)
-		if len(left) == 0 {
-			return
+// hold stops the agent's processes and returns them. One that starts while it
+// looks is caught by the next look. left counts those that did not stop.
+func hold() (held []int, left int) {
+	if os.Getuid() != 0 {
+		return
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		moving := agents(true)
+		if len(moving) == 0 || time.Now().After(end) {
+			return held, len(moving)
 		}
-		for _, p := range left {
+		for _, p := range moving {
+			if !slices.Contains(held, p) {
+				held = append(held, p)
+			}
 			syscall.Kill(p, syscall.SIGSTOP)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -185,6 +186,15 @@ func names(t *testing.T, path string) map[string]string {
 	}
 }
 
+// clockwork runs what watches the time. The function it returns waits until
+// all of that has ended.
+func clockwork(b *box) func() {
+	ctx, stop := context.WithCancel(context.Background())
+	over := make(chan struct{})
+	go func() { b.times(ctx); close(over) }()
+	return func() { stop(); <-over; b.tasks.Wait() }
+}
+
 func post(b *box, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	b.control(w, httptest.NewRequest("POST", "http://box/"+path, nil))
@@ -209,9 +219,7 @@ func TestDraftAndEntry(t *testing.T) {
 	if w := post(b, "start?draft=1h&end=2h"); w.Code != 409 {
 		t.Errorf("a second start: %d", w.Code)
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	go b.times(ctx)
+	defer clockwork(b)()
 	wait := func(n string) {
 		for end := time.Now().Add(5 * time.Second); !slices.Contains(b.get().Copied, n); time.Sleep(10 * time.Millisecond) {
 			if time.Now().After(end) {
@@ -283,37 +291,100 @@ func TestAFailedCopyIsNotDone(t *testing.T) {
 	put(t, work+"/a.txt", "x")
 	put(t, varDir+"/draft.tar.gz.part/in-the-way", "") // the file cannot be created
 	b.draft()
-	if s := b.get(); len(s.Copied) != 0 || len(s.Errors) != 3 {
+	if s := b.get(); len(s.Copied) != 0 || len(s.Errors) != 1 {
 		t.Fatalf("%+v", s)
 	}
 	os.RemoveAll(varDir + "/draft.tar.gz.part")
 	b.draft()
-	if s := b.get(); !slices.Contains(s.Copied, "draft") || names(t, varDir+"/draft.tar.gz")["project/a.txt"] != "x" {
+	b.draft()
+	if s := b.get(); !slices.Equal(s.Copied, []string{"draft"}) || names(t, varDir+"/draft.tar.gz")["project/a.txt"] != "x" {
 		t.Errorf("%+v", s)
 	}
 }
 
-// Copying the draft may take longer than the rest of the session.
-func TestASlowDraftDoesNotMoveTheEnd(t *testing.T) {
+// A draft that hangs may hold up neither the entry nor the end.
+func TestNothingMovesTheEnd(t *testing.T) {
 	b := place(t)
+	old := grace
+	grace = 300 * time.Millisecond
+	defer func() { grace = old }()
 	put(t, work+"/a.txt", "x")
 	b.drafts.Lock() // as if it were still being copied
 	if w := post(b, "start?draft=100ms&end=500ms"); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	go b.times(ctx)
-	time.Sleep(1200 * time.Millisecond)
-	s := b.get()
-	if !slices.Equal(s.Copied, []string{"entry"}) {
+	defer clockwork(b)()
+	time.Sleep(1800 * time.Millisecond)
+	if s := b.get(); !slices.Equal(s.Copied, []string{"entry"}) || !s.Stopped {
 		t.Errorf("%+v", s)
 	}
-	i, err := os.Stat(varDir + "/entry.tar.gz")
-	if err != nil || i.ModTime().Sub(*s.End) > 600*time.Millisecond {
-		t.Errorf("the entry is from %v, the end was %v (%v)", i, s.End, err)
-	}
 	b.drafts.Unlock()
+}
+
+// A copy has a time limit and a size limit. Too large an entry is copied again
+// without its largest files.
+func TestCopiesAreLimited(t *testing.T) {
+	b := place(t)
+	defer func(n int64) { largest = n }(largest)
+	largest = 1 << 20
+	raw := make([]byte, 21<<20)
+	rand.Read(raw)
+	put(t, work+"/big.bin", string(raw))
+	put(t, work+"/main.go", "kept")
+	b.entry()
+	got := names(t, varDir+"/entry.tar.gz")
+	if s := b.get(); !slices.Equal(s.Copied, []string{"entry"}) || got["project/main.go"] != "kept" || got["project/big.bin"] != "" || !strings.Contains(strings.Join(s.Errors, " "), "over 20 MB") {
+		t.Errorf("%+v, %d files", s, len(got))
+	}
+	began := time.Now()
+	ctx, stop := context.WithTimeout(context.Background(), time.Millisecond)
+	defer stop()
+	if _, err := pack(ctx, varDir+"/late.tar.gz", false); err == nil || !strings.Contains(err.Error(), "too long") || time.Since(began) > 5*time.Second {
+		t.Errorf("%v after %v", err, time.Since(began))
+	}
+	if _, err := os.Stat(varDir + "/late.tar.gz"); err == nil {
+		t.Error("half an archive has the final name")
+	}
+}
+
+// Names with spaces, line breaks and leading dashes, links and empty folders.
+func TestOddNamesAreCopied(t *testing.T) {
+	b := place(t)
+	for _, n := range []string{"a b", "-rf", "line\nbreak", "ü"} {
+		put(t, filepath.Join(work, n), n)
+	}
+	os.Mkdir(work+"/empty", 0o755)
+	os.Symlink("/etc/passwd", work+"/link")
+	b.entry()
+	got := names(t, varDir+"/entry.tar.gz")
+	for _, n := range []string{"a b", "-rf", "line\nbreak", "ü"} {
+		if got["project/"+n] != n {
+			t.Errorf("%q is missing from %d files", n, len(got))
+		}
+	}
+	if _, ok := got["project/empty/"]; !ok || got["project/link"] != "" {
+		t.Errorf("the folder is there: %t, the link has %d bytes", ok, len(got["project/link"]))
+	}
+}
+
+// A second launcher replaces the first, whose connection must not stay open.
+func TestOnlyOneLink(t *testing.T) {
+	b := place(t)
+	models, _ := start(t, b)
+	launcher(t, "first")
+	get(t, models.URL+"/x")
+	b.mu.Lock()
+	old := b.conn
+	b.mu.Unlock()
+	launcher(t, "second")
+	select {
+	case <-old.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the first link is still open")
+	}
+	if s := get(t, models.URL+"/x"); s != "second models/x" || !b.get().Linked {
+		t.Errorf("got %q", s)
+	}
 }
 
 func TestTraceKeepsWhatItCannotWrite(t *testing.T) {

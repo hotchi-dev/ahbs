@@ -20,6 +20,7 @@ import (
 
 	"github.com/hotchi-dev/ahbs/internal/pipe"
 	"github.com/hotchi-dev/ahbs/internal/round"
+	"github.com/hotchi-dev/ahbs/internal/whole"
 )
 
 type execCmd = exec.Cmd
@@ -68,6 +69,12 @@ func (l *launcher) run(ctx context.Context) error {
 	if out, err := output(exec.CommandContext(ctx, "git", "-C", l.root, "status", "--porcelain", "--", "RULES.md", "round.json", "tasks", "skills")); err != nil || out != "" {
 		return errors.Join(err, fmt.Errorf("commit these first, sessions get the committed version:\n%s", out))
 	}
+	if err := os.MkdirAll(l.results, 0o755); err != nil {
+		return err
+	}
+	if err := roomFor(l.results); err != nil {
+		return err
+	}
 	key, err := readKey(l.Launch.Models)
 	if err != nil {
 		return err
@@ -93,7 +100,7 @@ func (l *launcher) run(ctx context.Context) error {
 		switch s.Status {
 		case "running":
 			s.say("picked up again")
-			go s.connect(live)
+			s.connect(live)
 		case "", "starting":
 			for try := 1; ; try++ {
 				if err = s.bring(live, prompt); err == nil || ctx.Err() != nil || try == 3 {
@@ -141,15 +148,17 @@ func (s *session) bring(ctx context.Context, text string) error {
 			return fmt.Errorf("%s exists but does not answer, so it is unknown whether the session started: %w", s.name(), err)
 		}
 		if st.Started != nil {
-			go s.connect(ctx)
-			out, err := output(s.t3(ctx, "thread", "list", "--project", "/work/project", "--json"))
+			s.connect(ctx)
+			ids, err := s.threads(ctx)
 			if err != nil {
-				return err
+				return fmt.Errorf("%s has started, but its threads cannot be read: %w", s.name(), err)
 			}
-			if id := find(out, "threadId"); id != "" {
-				s.Started = st.Started
+			if len(ids) > 0 {
+				if s.Started = st.Started; s.Sent == nil {
+					s.Sent = st.Started
+				}
 				s.say("had started already, picked up")
-				return s.running(id)
+				return s.running(ids[len(ids)-1])
 			}
 			s.say("the prompt was never sent, starting over")
 		}
@@ -161,9 +170,29 @@ func (s *session) bring(ctx context.Context, text string) error {
 	return nil
 }
 
+// threads lists the threads of the project, newest first. Anything but a clear
+// answer is an error: "none" means that a sandbox may be thrown away.
+func (s *session) threads(ctx context.Context) (ids []string, err error) {
+	out, err := output(s.t3(ctx, "thread", "list", "--project", "/work/project", "--json"))
+	if err != nil {
+		return nil, err
+	}
+	var v []struct{ ThreadID string }
+	if err := json.Unmarshal([]byte(out), &v); err != nil || v == nil {
+		return nil, fmt.Errorf("not a list of threads: %s", tail(out, 200))
+	}
+	for _, t := range v {
+		if t.ThreadID == "" {
+			return nil, fmt.Errorf("a thread without an id: %s", tail(out, 200))
+		}
+		ids = append(ids, t.ThreadID)
+	}
+	return ids, nil
+}
+
 // fresh starts a session from nothing. bring has made sure that what is left
 // of an earlier attempt can go.
-func (s *session) fresh(ctx context.Context, text string, draft, end time.Duration) (err error) {
+func (s *session) fresh(ctx context.Context, text string, draft, end time.Duration) error {
 	if !s.hasImage(ctx, s.tag) {
 		return fmt.Errorf("%s has no current image: run launch image", s.sandbox.Node.Name)
 	}
@@ -190,13 +219,7 @@ func (s *session) fresh(ctx context.Context, text string, draft, end time.Durati
 	if err := s.setup(ctx, b); err != nil {
 		return err
 	}
-	link, unlink := context.WithCancel(ctx)
-	defer func() {
-		if err != nil {
-			unlink() // the next attempt connects again
-		}
-	}()
-	go s.connect(link)
+	s.connect(ctx)
 	for range 60 {
 		if st, err := s.status(ctx); err == nil && st.Linked {
 			return s.begin(ctx, text, draft, end)
@@ -263,8 +286,7 @@ func (l *launcher) feedback(_ context.Context, id, file string) error {
 	if s.Feedback != "" {
 		return errors.New("this session already has its feedback")
 	}
-	p := filepath.Join(s.dir, "feedback.md")
-	if err := errors.Join(os.WriteFile(p+".part", b, 0o600), os.Rename(p+".part", p)); err != nil {
+	if err := whole.Write(s.path("feedback.md"), b, 0o600); err != nil {
 		return err
 	}
 	fmt.Println("the running launcher delivers it once the draft is copied")

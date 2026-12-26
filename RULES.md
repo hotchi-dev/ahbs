@@ -54,21 +54,21 @@ while the project is copied. That copy is the entry. A few minutes for a last
 report follow, without tools. Finishing early is fine.
 
 An entry is copied without folders that a build restores, such as `target` and
-`node_modules`, and may be 4 GB when packed.
+`node_modules`. Packed, it may have 4 GB. If it is larger, files over 20 MB are
+left out.
 
-The draft is copied at 2:00. Judges read that copy and every session gets
-feedback in the same form by 2:30. They say what is wrong or missing, not how to
-fix it. A lead that stops earlier hears from them all the same. A run ends when
-the lead stops after its feedback. If none came by 2:30, it ends the next time
-the lead stops.
+The draft is copied at 2:00. Judges read that copy, and every session gets
+feedback in the same form by 2:30. Judges say what is wrong or missing, not how
+to fix it. Later notes are not passed on. A lead that stops before 2:00 gets its
+feedback all the same. A run ends when the lead stops after its feedback. If
+none came by 2:30, it ends the next time the lead stops.
 
 ## Judging
 
 1. **Hidden checks** run the entry on inputs it has not seen.
 2. **Measurements:** time from the prompt to the last answer of a model, tokens,
-   cost at API rates, container and app memory,
-   CPU. Finished apps are timed again one at a time, with all 8 cores, on the
-   same computer.
+   cost at API rates, container and app memory, CPU. Finished apps are timed
+   again one at a time, with all 8 cores, on the same computer.
 3. **Ratings** from 0 to 100 by several AI judges. They read the code and logs
    and do not know which model wrote them.
 

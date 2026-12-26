@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -179,17 +180,18 @@ data: {"type":"response.completed","response":{"usage":{"input_tokens":1000,"inp
 		"google": {`data: {"candidates":[{}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":60}}
 
 data: {"candidates":[{}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":60,"candidatesTokenCount":9,"thoughtsTokenCount":5}}`, usage.Tokens{Fresh: 40, CacheRead: 60, Output: 14, Reasoning: 5}},
-		"not streamed": {`{"id":"x","usage":{"input_tokens":5,"output_tokens":6}}`, usage.Tokens{Fresh: 5, Output: 6}},
-		"none":         {"data: [DONE]\n\n", usage.Tokens{}},
+		"not streamed":         {`{"id":"x","usage":{"input_tokens":5,"output_tokens":6}}`, usage.Tokens{Fresh: 5, Output: 6}},
+		"google, in one piece": {"{\n  \"candidates\": [],\n  \"usageMetadata\": {\n    \"promptTokenCount\": 8,\n    \"candidatesTokenCount\": 2\n  }\n}\n", usage.Tokens{Fresh: 8, Output: 2}},
+		"google, as a list":    {"[{\"usageMetadata\": {\"promptTokenCount\": 8}}\n,\r\n{\"usageMetadata\": {\"promptTokenCount\": 8, \"candidatesTokenCount\": 4}}\n]", usage.Tokens{Fresh: 8, Output: 4}},
+		"none":                 {"data: [DONE]\n\n", usage.Tokens{}},
 	} {
 		for _, step := range []int{1, 7, 1 << 20} { // replies arrive in pieces of any size
 			var m meter
 			for b := []byte(c.reply); len(b) > 0; b = b[min(step, len(b)):] {
 				m.Write(b[:min(step, len(b))])
 			}
-			m.end()
-			if m.tokens != c.want {
-				t.Errorf("%s in steps of %d: %+v, want %+v", name, step, m.tokens, c.want)
+			if got := m.total(); got != c.want {
+				t.Errorf("%s in steps of %d: %+v, want %+v", name, step, got, c.want)
 			}
 		}
 	}
@@ -200,8 +202,8 @@ func TestMeteredCallsSurviveARestart(t *testing.T) {
 	ask(g, "POST", "/v1/responses", `{"model":"model-a"}`)
 	ask(g, "POST", "/v1/responses", `{"model":"other"}`)
 	again, err := newGate(round.Endpoint{URL: "http://x"}, testKey, nil, nil, dir)
-	if err != nil || again.last.Load() == nil || !again.last.Load().Equal(*g.last.Load()) {
-		t.Errorf("last answer %v, want %v (%v)", again.last.Load(), g.last.Load(), err)
+	if err != nil || again.lastAnswer().IsZero() || !again.lastAnswer().Equal(g.lastAnswer()) {
+		t.Errorf("last answer %v, want %v (%v)", again.lastAnswer(), g.lastAnswer(), err)
 	}
 	cs, _ := calls(filepath.Join(dir, "models.jsonl"))
 	if r := metered(cs); len(cs) != 2 || len(r.Rows) != 1 || r.Total().Input() != 7 || r.Total().Output != 3 {
@@ -211,7 +213,7 @@ func TestMeteredCallsSurviveARestart(t *testing.T) {
 
 // Large requests of one session wait for each other.
 func TestRoom(t *testing.T) {
-	r := &room{free: 10, wake: make(chan struct{})}
+	r := newRoom(10)
 	if err := r.take(context.Background(), 8); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +251,59 @@ func TestLargeAndManyRequests(t *testing.T) {
 	if len(cs) != mostRefused+1 || cs[len(cs)-1].Status != 200 {
 		t.Errorf("%d lines, want %d with the real call last", len(cs), mostRefused+1)
 	}
+	if g.busy.free != mostAnswers {
+		t.Error("an answer still counts as under way")
+	}
 	if g.room.free != perSession {
 		t.Errorf("%d bytes of room were not given back", perSession-g.room.free)
+	}
+}
+
+// The memory of a request is gone when its room is free again.
+func TestASentRequestLetsGo(t *testing.T) {
+	freed := false
+	b := &sent{from: bytes.NewReader([]byte("body")), done: func() { freed = true }}
+	if b.Close(); b.from != nil || !freed {
+		t.Error("the body is still held")
+	}
+	if _, err := b.Read(make([]byte, 1)); err == nil {
+		t.Error("read after close")
+	}
+}
+
+// Whatever a session sends, its logs stay readable and small.
+func TestHugeNamesDoNotBreakTheLog(t *testing.T) {
+	g, _, dir := upstream(t)
+	ask(g, "POST", "/v1/messages", `{"model":"`+strings.Repeat("x", 3<<20)+`"}`)
+	ask(g, "POST", "/"+strings.Repeat("y", 1<<20), `{}`)
+	ask(g, "POST", "/v1/messages", `{"model":"model-a"}`)
+	p := filepath.Join(dir, "models.jsonl")
+	if i, err := os.Stat(p); err != nil || i.Size() > 4000 {
+		t.Errorf("%v bytes %v", i.Size(), err)
+	}
+	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(strings.Repeat("z", 2<<20) + "\n{\"Model\":")
+	f.Close()
+	if cs, err := calls(p); err != nil || len(cs) != 3 {
+		t.Errorf("%d calls, %v", len(cs), err)
+	}
+	if _, err := newGate(round.Endpoint{URL: "http://x"}, testKey, nil, nil, dir); err != nil {
+		t.Error(err)
+	}
+}
+
+// Estimates and refusals are not work, and an earlier answer that arrives late
+// does not move the time back.
+func TestLastAnswer(t *testing.T) {
+	g, _, _ := upstream(t)
+	at := func(s int) time.Time { return time.Unix(int64(s), 0) }
+	g.answered(call{At: at(100), Seconds: 5, Status: 200, Model: "model-a", Path: "/v1/messages"})
+	g.answered(call{At: at(90), Seconds: 2, Status: 200, Model: "model-a", Path: "/v1/messages"})
+	g.answered(call{At: at(200), Status: 200, Model: "model-a", Path: "/v1/messages/count_tokens"})
+	g.answered(call{At: at(200), Status: 200, Model: "model-a", Path: "/v1beta/models/model-a:countTokens"})
+	g.answered(call{At: at(200), Status: 429, Model: "model-a", Path: "/v1/messages"})
+	g.answered(call{At: at(200), Status: 200, Path: "/v1/models"})
+	if !g.lastAnswer().Equal(at(105)) {
+		t.Error(g.lastAnswer())
 	}
 }

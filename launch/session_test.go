@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hotchi-dev/ahbs/internal/round"
+	"github.com/hotchi-dev/ahbs/usage"
 )
 
 // engine puts a stand-in for docker first in PATH. It keeps what is sent to
@@ -24,6 +26,7 @@ case "$*" in
 *"ctl status"*) cat "$FAKE/status" ;;
 *"thread list"*) cat "$FAKE/threads" ;;
 *"image inspect"*) exit 0 ;;
+*"container inspect"*) echo "id-of-it $(cat "$FAKE/label" 2>/dev/null)" ;;
 "run -d"*) echo "no room" >&2; exit 1 ;;
 "rm -f"*) echo "$*" >> "$FAKE/removed"; : > "$FAKE/ps" ;;
 *"thread send"*) [ -e "$FAKE/deaf" ] && exit 1; cat >> "$FAKE/sent"; echo >> "$FAKE/sent" ;;
@@ -50,13 +53,18 @@ func stage(t *testing.T) *scene {
 	}
 	t.Setenv("FAKE", fake)
 	t.Setenv("PATH", fake+":"+os.Getenv("PATH"))
-	t.Setenv("HOME", fake) // the notes on what is whose
 	n := round.Node{Name: "n", Sandbox: "container"}
 	s := &session{sandbox: sandbox{host{n, &launcher{results: t.TempDir(), root: ".."}}, "s", "tag"}, dir: t.TempDir()}
 	s.temp = true
 	s.Slot.Model = round.Model{ID: "m", Provider: "codex", Short: "x"}
 	s.Thread = "thread-1"
 	at := func(d time.Duration) *time.Time { v := time.Now().Add(d); return &v }
+	s.gate = &gate{}
+	t.Cleanup(func() {
+		if s.unlink != nil {
+			s.unlink()
+		}
+	})
 	return &scene{s, t, fake, boxState{Started: at(-time.Hour), Draft: at(time.Hour), End: at(3 * time.Hour)}}
 }
 
@@ -149,7 +157,7 @@ func TestFeedbackReachesABusyLead(t *testing.T) {
 
 func TestFeedbackIsSentAgainWhenItFails(t *testing.T) {
 	s := stage(t)
-	s.draftDone(feedbackFor + time.Minute)
+	s.draftDone(time.Minute)
 	s.judges("Notes.")
 	deaf := filepath.Join(s.fake, "deaf")
 	os.WriteFile(deaf, nil, 0o600)
@@ -169,18 +177,21 @@ func (s *scene) put(name, text string) {
 	}
 }
 
-func (s *scene) claimed() {
-	if err := s.claim(context.Background(), s.name(), func(context.Context) (bool, error) { return false, nil }); err != nil {
+// there puts a container on the node, made by this launcher.
+func (s *scene) there() {
+	me, err := s.l.me()
+	if err != nil {
 		s.t.Fatal(err)
 	}
+	s.put("ps", "ahbs-s\n")
+	s.put("label", me)
 }
 
 // The launcher died after the prompt was sent and before it wrote that down.
 func TestAStartedSessionIsNeverThrownAway(t *testing.T) {
 	s := stage(t)
 	s.Thread, s.Status = "", "starting"
-	s.claimed()
-	s.put("ps", "ahbs-s\n")
+	s.there()
 	if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "unknown whether") || s.read("removed") != "" {
 		t.Fatalf("a sandbox that does not answer: %v, removed %q", err, s.read("removed"))
 	}
@@ -188,7 +199,13 @@ func TestAStartedSessionIsNeverThrownAway(t *testing.T) {
 	if err := s.bring(context.Background(), "x"); err == nil || s.read("removed") != "" {
 		t.Fatalf("T3 Code does not answer: %v, removed %q", err, s.read("removed"))
 	}
-	s.put("threads", `[{"threadId":"t-1"}]`)
+	for _, odd := range []string{`{"threads":[]}`, `null`, `[{"id":"t-1"}]`, `starting…`} {
+		s.put("threads", odd)
+		if err := s.bring(context.Background(), "x"); err == nil || s.read("removed") != "" {
+			t.Fatalf("an answer of %s: %v, removed %q", odd, err, s.read("removed"))
+		}
+	}
+	s.put("threads", `[{"threadId":"helper"},{"threadId":"t-1"}]`)
 	if err := s.bring(context.Background(), "x"); err != nil || s.Status != "running" || s.Thread != "t-1" || s.Started == nil || s.read("removed") != "" {
 		t.Fatalf("%v, status %s, thread %s, removed %q", err, s.Status, s.Thread, s.read("removed"))
 	}
@@ -197,37 +214,174 @@ func TestAStartedSessionIsNeverThrownAway(t *testing.T) {
 func TestAnAttemptWithoutAPromptIsReplaced(t *testing.T) {
 	s := stage(t)
 	s.Thread, s.Status = "", "starting"
-	s.claimed()
-	s.put("ps", "ahbs-s\n")
-	s.put("status", `{"Linked":true}`)
-	if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "no room") || !strings.Contains(s.read("removed"), "ahbs-s") {
-		t.Errorf("%v, removed %q", err, s.read("removed"))
+	s.there()
+	for _, st := range []string{`{"Linked":true}`, `{"Started":"2026-12-26T01:00:00Z"}`} { // the second: the clock ran, but no thread was made
+		s.there()
+		s.put("removed", "")
+		s.put("status", st)
+		s.put("threads", `[]`)
+		if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "no room") || !strings.Contains(s.read("removed"), "id-of-it") {
+			t.Errorf("%s: %v, removed %q", st, err, s.read("removed"))
+		}
+	}
+	// The sandbox is gone, for example because creating it failed.
+	s.put("ps", "")
+	if err := s.bring(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "no room") {
+		t.Errorf("%v", err)
 	}
 }
 
 // Something of the same name that another launcher, or a person, made.
 func TestOthersThingsStay(t *testing.T) {
 	s := stage(t)
-	s.put("ps", "ahbs-s-2\nahbs-s\n")
 	ctx := context.Background()
-	if err := s.remove(ctx); err == nil || !strings.Contains(err.Error(), "did not make") {
-		t.Errorf("remove: %v", err)
-	}
-	if err := s.create(ctx); err == nil || !strings.Contains(err.Error(), "did not make") {
-		t.Errorf("create: %v", err)
+	for _, label := range []string{"", "<no value>", "somebody-else"} {
+		s.put("ps", "ahbs-s-2\nahbs-s\n")
+		s.put("label", label)
+		if err := s.remove(ctx); err == nil || !strings.Contains(err.Error(), "did not make") {
+			t.Errorf("remove with mark %q: %v", label, err)
+		}
+		if err := s.create(ctx); err == nil || !strings.Contains(err.Error(), "already has") {
+			t.Errorf("create with mark %q: %v", label, err)
+		}
 	}
 	s.put("ps", "ahbs-s-2\n")
 	if err := s.remove(ctx); err != nil {
 		t.Errorf("nothing to remove: %v", err)
 	}
-	s.claimed()
-	s.put("ps", "ahbs-s\n")
+	s.there()
 	s.l.results = t.TempDir() // another copy of the repository
-	if err := s.remove(ctx); err == nil || !strings.Contains(err.Error(), "another launcher") {
-		t.Errorf("another launcher's: %v", err)
+	if err := s.remove(ctx); err == nil {
+		t.Error("removed another copy's sandbox")
 	}
 	if s.read("removed") != "" {
 		t.Errorf("removed %q", s.read("removed"))
+	}
+}
+
+// With one part of somebody else's, none is dropped.
+func TestDropIsAllOrNothing(t *testing.T) {
+	s := stage(t)
+	me, _ := s.l.me()
+	var dropped []string
+	p := func(name, handle, owner string) part {
+		return part{name, func(context.Context) (string, string, error) { return handle, owner, nil }, func(_ context.Context, h string) error { dropped = append(dropped, h); return nil }}
+	}
+	if err := s.drop(context.Background(), []part{p("a", "1", me), p("b", "2", "other")}); err == nil || len(dropped) != 0 {
+		t.Errorf("%v, dropped %v", err, dropped)
+	}
+	if err := s.drop(context.Background(), []part{p("a", "", ""), p("b", "2", me)}); err != nil || !slices.Equal(dropped, []string{"2"}) {
+		t.Errorf("%v, dropped %v", err, dropped)
+	}
+}
+
+// Folders on a node carry the mark inside. This runs the real shell script.
+func TestFolderMark(t *testing.T) {
+	s := stage(t)
+	s.Disk = t.TempDir()
+	s.sandbox.Node.Disk = s.Disk
+	ctx := context.Background()
+	if err := s.makePlace(ctx, "s", "work", "home"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.makePlace(ctx, "s"); err == nil {
+		t.Error("made the same folder twice")
+	}
+	me, _ := s.l.me()
+	parts := s.parts()
+	handle, owner, err := parts[len(parts)-1].look(ctx)
+	if err != nil || handle != s.Disk+"/ahbs/s" || owner != me {
+		t.Errorf("%q %q %v", handle, owner, err)
+	}
+	os.Remove(handle + "/owner")
+	if err := s.remove(ctx); err == nil || !strings.Contains(err.Error(), "did not make") {
+		t.Errorf("an unmarked folder: %v", err)
+	}
+}
+
+func TestLateFeedbackIsNotPassedOn(t *testing.T) {
+	s := stage(t)
+	s.draftDone(feedbackFor + time.Minute)
+	s.judges("Too late.")
+	if d := s.step(working, 0); d != "" || s.Feedback != "too late" || s.read("feedback") != "" {
+		t.Errorf("done %q, feedback %q", d, s.Feedback)
+	}
+	if d := s.step(settled, 2); d != "finished without feedback" || s.read("sent") != "" {
+		t.Errorf("done %q, sent %q", d, s.read("sent"))
+	}
+	// Handed in on time, but the launcher was away.
+	s = stage(t)
+	s.draftDone(feedbackFor + time.Hour)
+	s.judges("In time.")
+	early := time.Now().Add(-feedbackFor - 50*time.Minute)
+	os.Chtimes(s.path("feedback.md"), early, early)
+	if s.step(settled, 2); s.Feedback != "sent" || !strings.Contains(s.read("sent"), "In time.") {
+		t.Errorf("feedback %q, sent %q", s.Feedback, s.read("sent"))
+	}
+}
+
+func TestCount(t *testing.T) {
+	s := stage(t)
+	at := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	log := func(cs ...call) {
+		var b []byte
+		for _, c := range cs {
+			l, _ := json.Marshal(c)
+			b = append(append(b, l...), '\n')
+		}
+		os.WriteFile(s.path("models.jsonl"), b, 0o600)
+	}
+	ok := func(n int64) call {
+		return call{At: at, Path: "/v1/messages", Model: "claude-opus-5-6", Status: 200, Tokens: &usage.Tokens{Fresh: n, Output: 10}}
+	}
+	total := func() (v struct {
+		Helpers int
+		Total   usage.Total
+	}) {
+		b, _ := os.ReadFile(s.path("metered.json"))
+		json.Unmarshal(b, &v)
+		return
+	}
+	log(ok(100), ok(200))
+	os.WriteFile(s.path("usage.json"), []byte(`{"Helpers":1,"Total":{"Fresh":300,"Output":20,"Helper":{"Fresh":50,"Output":5}}}`), 0o600)
+	if err := s.count(); err != nil || len(s.Notes) != 0 {
+		t.Fatal(err, s.Notes)
+	}
+	if v := total(); v.Helpers != 1 || v.Total.Fresh != 300 || v.Total.Helper.Fresh != 50 || v.Total.USD == 0 {
+		t.Errorf("%+v", v)
+	}
+	none, cut := ok(0), ok(5)
+	none.Tokens, cut.Cut = nil, true
+	log(ok(100), ok(200), ok(4000), none, cut, call{At: at, Path: "/v1/models", Status: 200})
+	if err := s.count(); err != nil || len(s.Notes) != 3 {
+		t.Errorf("%v %q", err, s.Notes)
+	}
+	if v := total(); v.Helpers != 0 || v.Total.Fresh != 4305 {
+		t.Errorf("an edited harness log changed the total: %+v", v)
+	}
+}
+
+func TestGaps(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "r")
+	write := func(seconds ...int) {
+		var b strings.Builder
+		for _, n := range seconds {
+			fmt.Fprintf(&b, "{\"At\":%q}\n", time.Unix(int64(n), 0).UTC().Format(time.RFC3339))
+		}
+		os.WriteFile(p, []byte(b.String()), 0o600)
+	}
+	full := make([]int, 300)
+	for i := range full {
+		full[i] = i
+	}
+	if write(full...); gaps(p) != "" {
+		t.Error(gaps(p))
+	}
+	if write(append(full[:100:100], 299)...); gaps(p) == "" {
+		t.Error("200 missing seconds went unnoticed")
+	}
+	if write(); gaps(p) == "" {
+		t.Error("an empty trace went unnoticed")
 	}
 }
 
@@ -448,7 +602,7 @@ func TestPod(t *testing.T) {
 			}
 		}
 	}
-	if err := json.Unmarshal(s.pod(), &p); err != nil {
+	if err := json.Unmarshal(s.pod("me"), &p); err != nil {
 		t.Fatal(err)
 	}
 	c := p.Spec.Containers[0]

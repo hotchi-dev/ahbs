@@ -48,7 +48,7 @@ every `*.local.json` and `*.local.yaml` file, `.env` and `results/`.
 |---|---|
 | `models.url` | a service with the Anthropic, OpenAI and Gemini APIs, such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) |
 | `models.key_file` | file with its key, as plain text or JSON with `apiKey` |
-| `deny_hosts` | web hosts sessions may not reach, subdomains included, and addresses such as `192.0.2.7` or `192.0.2.0/24` |
+| `deny_hosts` | web hosts sessions may not reach, subdomains included, and addresses such as `192.0.2.7` or `192.0.2.0/24`. A name does not cover other names of the same server, so add its address if nothing else shares it |
 | `templates` | private files from your own Git checkouts, which every session may read |
 
 A set is one task, language and run, built by every model. It never spans two
@@ -103,8 +103,8 @@ While a wave runs:
 - **Its own clockwork.** `box` runs as root inside, out of the agent's reach. It
   records CPU and memory every second, copies the project at 2:00 and at 4:00,
   and ends the agent's processes 5 minutes later, launcher or not.
-- **Yours, provably.** The launcher leaves a note on a node for everything it
-  makes there (`~/.cache/ahbs/owned`) and deletes nothing else.
+- **Marked.** Everything the launcher makes on a node carries its id, which is in
+  `results/owner`. It deletes only what has that mark.
 - **Not root for the agent.** Packages come from each language's own manager.
 
 A `vm` on Linux needs Docker and `/dev/kvm`, nothing else. Disk use is limited
@@ -117,7 +117,7 @@ In `results/sessions/ID/`:
 | File | From | What it is |
 |---|---|---|
 | `run.json` | launcher | what ran where, how long the lead worked, and anything odd |
-| `metered.json` | launcher | tokens and cost, counted from the models' answers |
+| `metered.json` | launcher | tokens and cost, counted from the models' answers. The share of helpers is the harness's |
 | `models.jsonl`, `web.jsonl` | launcher | every request it passed on |
 | `entry.tar.gz`, `draft.tar.gz` | sandbox | the project at the end and at 2:00 |
 | `resources.jsonl` | sandbox, root | CPU and memory every second |
@@ -126,8 +126,10 @@ In `results/sessions/ID/`:
 | `logs.tar.gz`, `clock.tar.gz` | sandbox | the records of the harness, T3 Code and the clock |
 
 The agent can write to what the last two rows and the project come from, so
-treat them as untrusted. If its token count is more than 2 % off, `run.json`
-says so. The sandbox is only removed once everything is saved.
+treat them as untrusted. Missing or doubtful data is listed under `Notes` in
+`run.json`. Without the entry, the trace and the state, a session does not count
+as saved, and the launcher tries again. If something else is missing, it stops
+the sandbox but keeps it.
 
 Make the PDF with the [`ahbs`](skills/ahbs/SKILL.md) skill.
 
