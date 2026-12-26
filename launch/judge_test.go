@@ -3,12 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/hotchi-dev/ahbs/internal/round"
 )
 
 func court(t *testing.T) *scene {
@@ -147,5 +153,121 @@ func TestChecksArchive(t *testing.T) {
 	}
 	if i, err := os.Stat(to + "/checks/run"); err != nil || i.Mode().Perm()&0o100 == 0 {
 		t.Error("run cannot be started")
+	}
+}
+
+// Whatever a judge's harness is, it gets the model, the prompt and the browser.
+func TestEveryJudgeHasAHarness(t *testing.T) {
+	for model, want := range map[string]struct{ program, config string }{
+		"claude-opus-5-6": {"claude", "mcp.json"},
+		"gpt-6.3-astra":   {"codex", ".codex/config.toml"},
+		"gemini-4-neon":   {"antigravity", ".gemini/config/mcp_config.json"},
+	} {
+		home, bin := t.TempDir(), t.TempDir()
+		for _, p := range []string{"claude", "codex", "antigravity"} {
+			os.WriteFile(filepath.Join(bin, p), []byte("#!/bin/sh\necho \"$0 $*\"; cat; env | grep 8319; cat ~/.codex/config.toml 2>/dev/null; true\n"), 0o755)
+		}
+		os.WriteFile(filepath.Join(home, "prompt.md"), []byte("Judge \"this\" $HOME\nentry"), 0o600)
+		c := exec.Command("bash", "-c", harness, "judge", model, "5")
+		c.Env = []string{"HOME=" + home, "PATH=" + bin + ":" + os.Getenv("PATH")}
+		out, err := c.Output()
+		if err != nil {
+			t.Fatalf("%s: %v", model, err)
+		}
+		for _, x := range []string{"/" + want.program + " ", model, "Judge \"this\" $HOME\nentry", "127.0.0.1:8319"} {
+			if !strings.Contains(string(out), x) {
+				t.Errorf("%s: no %q in %s", model, x, out)
+			}
+		}
+		b, err := os.ReadFile(filepath.Join(home, want.config))
+		if err != nil || !strings.Contains(string(b), "playwright-mcp") {
+			t.Errorf("%s: no browser: %v %s", model, err, b)
+		}
+		if strings.HasSuffix(want.config, ".json") && !json.Valid(b) {
+			t.Errorf("%s: %s", model, b)
+		}
+	}
+}
+
+// Everything the judges of a draft may use up fits into the time the lead waits.
+func TestTheJudgesFit(t *testing.T) {
+	for pace := range 25 {
+		p, all := drafts.at(pace), round.At(pace).Judging
+		if used := p.checks + round.MostJudges*p.judge + 2*time.Minute; used > all {
+			t.Errorf("pace %d: %s of %s", pace, used, all)
+		}
+	}
+}
+
+// Nothing runs beside a check on the same computer, and the judges fill the node.
+func TestPasses(t *testing.T) {
+	big := round.Node{Name: "big", AtOnce: 3}
+	gpu := round.Node{Name: "big-gpu", AtOnce: 2}
+	far := round.Node{Name: "far", SSH: "far", AtOnce: 1}
+	var slots []round.Slot
+	for i, n := range []round.Node{big, gpu, far, big, gpu, big, big, gpu, far, big} {
+		slots = append(slots, round.Slot{ID: strconv.Itoa(i), On: n})
+	}
+	var mu sync.Mutex
+	checks, judges, most := map[string]int{}, map[string]int{}, map[string]int{}
+	heard := map[string]bool{}
+	work := func(m map[string]int, key string) {
+		mu.Lock()
+		m[key]++
+		most[key] = max(most[key], judges[key])
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		m[key]--
+		mu.Unlock()
+	}
+	busy := func(s round.Slot) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := checks[s.On.SSH]
+		for _, x := range []round.Node{big, gpu, far} {
+			if x.SSH == s.On.SSH {
+				n += judges[x.Name]
+			}
+		}
+		return n
+	}
+	err := passes(context.Background(), slots, func(s round.Slot) error {
+		if n := busy(s); n > 0 {
+			t.Errorf("%s is checked beside %d others", s.ID, n)
+		}
+		work(checks, s.On.SSH)
+		if s.ID == "3" {
+			return errors.New("does not start")
+		}
+		return nil
+	}, func(s round.Slot) error {
+		mu.Lock()
+		heard[s.ID] = true
+		mu.Unlock()
+		work(judges, s.On.Name)
+		return nil
+	})
+	if err == nil || heard["3"] || len(heard) != len(slots)-1 {
+		t.Errorf("%v, judged %v", err, heard)
+	}
+	if most["big"] != 3 || most["big-gpu"] != 2 || most["far"] != 1 {
+		t.Errorf("at once: %v", most)
+	}
+}
+
+func TestMerge(t *testing.T) {
+	checks, judges, to := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "to")
+	os.WriteFile(checks+"/models.jsonl", []byte("by the entry\n"), 0o600)
+	os.WriteFile(checks+"/entry-checks.jsonl", []byte("{}\n"), 0o600)
+	os.WriteFile(judges+"/models.jsonl", []byte("by a judge\n"), 0o600)
+	if err := errors.Join(merge(to, checks), merge(to, judges)); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(to + "/models.jsonl"); string(b) != "by the entry\nby a judge\n" {
+		t.Errorf("%q", b)
+	}
+	if _, err := os.Stat(to + "/entry-checks.jsonl"); err != nil {
+		t.Error(err)
 	}
 }

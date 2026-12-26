@@ -92,8 +92,8 @@ left out.
 
 The draft is copied when the third turn ends, whatever its state. The judges work
 on that copy in the session's own sandbox while the lead waits: first automatic
-checks of the core functions, then two AI judges who try it themselves. All
-sessions have the same judges. They have 45 minutes. Their feedback has the same
+checks of the core functions, then three AI judges who try it themselves, one after
+the other. All sessions have the same judges. They have 45 minutes. Their feedback has the same
 form for everyone and comes with the fourth turn. Judges say what is wrong or
 missing, not how to fix it. If none came in time, or the draft was too large to
 copy, the session goes on without.
@@ -110,7 +110,8 @@ less of its budget is ahead.
 2. **Measurements:** the time worked, which is what was used of the budget. Tokens, cost at API rates, container
    and app memory, CPU. Finished apps are timed again one at a time, on the
    same computer.
-3. **Ratings** from 0 to 100 by several AI judges. They build and use the entry in
+3. **Ratings** from 0 to 100 by three AI judges from three makers of models, of which
+   the median counts. They build and use the entry in
    a fresh sandbox, read its code and do not know which model wrote it
    ([`judge/`](judge/entry.md)).
 

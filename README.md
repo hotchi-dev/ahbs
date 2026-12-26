@@ -125,10 +125,17 @@ While a wave runs:
 bin/launch judge -wave 1 -yes         # or -only ID,ID, and -draft for the drafts
 ```
 
-Each entry gets a fresh sandbox on the node that built it, one after the other.
-First your checks run, then each AI judge gets a new copy. What they say is saved
-in `judged-TIME/` next to the entry. A session's own pace
-shortens this too, unless `-pace` says otherwise.
+Entries are judged in fresh sandboxes on the node that built them. Your checks come
+first, for one entry at a time on a computer, because they measure too. So start this
+when no wave is running. Then the AI judges look at as many entries at once as the
+node has places, each judge at a new copy. What they say is saved in
+`judged-entry-TIME/` next to the entry. If it stops, start the same command again: it
+keeps what was checked and leaves out what was judged, unless you add `-again`. A
+session's own pace shortens this too, unless `-pace` says otherwise.
+
+Up to three models can judge, and each needs a harness: `claude-*`, `gpt-*` and
+`gemini-*` have one. Take one from each maker, so that no lead is judged mostly by its
+own family.
 
 `launch scores` then writes the tables for the PDF to `results/`: `entries.csv`,
 `scores.csv`, `cells.csv` and `usage/`. `ratings.csv` has every single score and
