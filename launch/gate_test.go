@@ -88,6 +88,41 @@ func TestOnlyTheSessionsModels(t *testing.T) {
 	}
 }
 
+// Antigravity's own web search asks a small model that no lead may use itself.
+func TestTheSearcherOnlySearches(t *testing.T) {
+	const small, search = "/v1beta/models/" + searcher, `{"contents":[],"tools":[{"googleSearch":{}}]}`
+	for _, c := range []struct {
+		lead, path, body string
+		want             int
+	}{
+		{"gemini-4-neon", small + ":generateContent", search, 200},
+		{"gemini-4-neon", small + ":generateContent", `{"contents":[]}`, 403},
+		{"gemini-4-neon", small + ":generateContent", `{"tools":[{"functionDeclarations":[]}]}`, 403},
+		{"gemini-4-neon", small + ":generateContent", `{"tools":[{"googleSearch":{}},{"functionDeclarations":[]}]}`, 403},
+		{"gemini-4-neon", small + ":generateContent", `{"tools":[{"googleSearch":{},"functionDeclarations":[]}]}`, 403},
+		{"gemini-4-neon", small + ":generateContent", `not json`, 403},
+		{"gemini-4-neon", small + ":streamGenerateContent", search, 403},
+		{"gemini-4-neon", "/v1beta/models/gemini-3.1-flash:generateContent", search, 403},
+		{"gemini-4-neon", "/v1/responses", `{"model":"` + searcher + `","tools":[{"googleSearch":{}}]}`, 403},
+		{"claude-opus-5-6", small + ":generateContent", search, 403},
+	} {
+		g, got, _ := upstream(t)
+		g.allowed = []string{c.lead}
+		w := ask(g, "POST", c.path, c.body)
+		if w.Code != c.want || (len(*got) == 1) != (c.want == 200) {
+			t.Errorf("%s asks %s %s: %d and %d requests sent on, want %d", c.lead, c.path, c.body, w.Code, len(*got), c.want)
+		}
+		if c.want == 200 {
+			if b, _ := io.ReadAll((*got)[0].Body); string(b) != c.body {
+				t.Errorf("sent on as %s", b)
+			}
+		}
+	}
+	if r := usage.Sum([]usage.Metered{{Model: searcher, Tokens: usage.Tokens{Fresh: 1e6, Output: 1e6}}}); len(r.Rows) != 1 || !r.Rows[0].Priced || r.Rows[0].USD != 1.75 {
+		t.Errorf("a search costs %+v", r.Rows)
+	}
+}
+
 func TestTheKeyIsAddedHere(t *testing.T) {
 	g, got, _ := upstream(t)
 	body := `{"model":"model-a","x":1}`

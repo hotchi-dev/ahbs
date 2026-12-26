@@ -199,6 +199,23 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 var gemini = regexp.MustCompile(`^/v1beta/models/([a-z0-9.\-]+):(generateContent|streamGenerateContent|countTokens)$`)
 
+// searcher is the small model behind Antigravity's own web search. The other
+// harnesses search within their lead's requests, so without it only Gemini
+// leads could not search. It may search for them, and nothing else.
+const searcher = "gemini-3.1-flash-lite"
+
+// Its price is not in usage/rates.json, which is part of the sandbox image: a
+// round's images must not change while it runs. Same source, 2026-12-26.
+func init() {
+	usage.Pinned.Models[searcher] = usage.Rate{Input: 0.25, CacheRead: 0.025, CacheWrite: 0.25, CacheWriteLong: 0.25, Output: 1.5}
+}
+
+// searches says whether a Gemini request has web search as its only tool.
+func searches(body []byte) bool {
+	var v struct{ Tools []map[string]json.RawMessage }
+	return json.Unmarshal(body, &v) == nil && len(v.Tools) == 1 && len(v.Tools[0]) == 1 && v.Tools[0]["googleSearch"] != nil
+}
+
 // call is one line of models.jsonl.
 type call struct {
 	At      time.Time
@@ -285,7 +302,9 @@ func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 	}
 	if m != nil {
 		l.Model = m[1]
-	} else {
+	}
+	search := l.Model == searcher && m[2] == "generateContent" && slices.ContainsFunc(g.allowed, func(a string) bool { return strings.HasPrefix(a, "gemini-") })
+	if m == nil || search {
 		size := r.ContentLength
 		if size < 0 {
 			size = largest
@@ -304,14 +323,16 @@ func (g *gate) model(w http.ResponseWriter, r *http.Request) {
 			http.Error(c, "could not read the request", http.StatusBadRequest)
 			return
 		}
-		if l.Model, err = modelIn(body); err != nil {
+		if search {
+			search = searches(body)
+		} else if l.Model, err = modelIn(body); err != nil {
 			http.Error(c, err.Error(), http.StatusBadRequest)
 			return
 		}
 		// Sending closes the body. An answer can take minutes, and needs no room.
 		r.Body, r.ContentLength = &sent{from: bytes.NewReader(body), done: give}, int64(len(body))
 	}
-	if !slices.Contains(g.allowed, l.Model) {
+	if !search && !slices.Contains(g.allowed, l.Model) {
 		http.Error(c, "this session may only use "+strings.Join(g.allowed, ", "), http.StatusForbidden)
 		return
 	}

@@ -527,6 +527,15 @@ func TestCount(t *testing.T) {
 	}
 	none, cut := ok(0), ok(5)
 	none.Tokens, cut.Cut = nil, true
+	// An answer that failed has no count. If the harness has the same total, nothing is missing.
+	log(ok(100), ok(200), none)
+	if err := s.count(); err != nil || len(s.Notes) != 1 {
+		t.Errorf("%v %q", err, s.Notes)
+	}
+	if b, _ := os.ReadFile(s.path("metered.json")); strings.Contains(string(b), "came without") || total().Helpers != 1 {
+		t.Errorf("a complete count is refused: %s", b)
+	}
+	s.Notes = nil
 	log(ok(100), ok(200), ok(4000), none, cut, call{At: at, Path: "/v1/models", Status: 200})
 	if b, err := os.ReadFile(s.path("metered.json")); err != nil || !strings.Contains(string(b), `"Helpers": 1`) {
 		t.Error(string(b), err)
