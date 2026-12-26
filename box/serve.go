@@ -726,10 +726,21 @@ func (b *box) copy(name string, slim bool, limit time.Duration) bool {
 	return true
 }
 
-// packing leaves out what a build restores and, when $2 is set, large files.
+// packing leaves out what a build restores and, when $2 is set, large files. What
+// that is, Git knows: libraries that an entry has committed may have a folder with
+// such a name too.
 const packing = `set -o pipefail
 cd "$1" || exit 9
-find "$3" \( -name node_modules -o -name target -o -name .venv -o -name venv -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache \) -prune \
+git -C "$3" rev-parse --git-dir >/dev/null 2>&1 && git=1 || git=
+skip=(-false)
+while IFS= read -r -d '' d; do
+  p=./${d#"$3"/}
+  if [ -n "$git" ]; then
+    [ -z "$(git -C "$3" ls-files -- "$p" | head -c 1)" ] && git -C "$3" check-ignore -q -- "$p" || continue
+  fi
+  skip+=(-o -path "$(printf %s "$d" | sed 's/[][*?\\]/\\&/g')")
+done < <(find "$3" -type d \( -name node_modules -o -name target -o -name .venv -o -name venv -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache \) -prune -print0)
+find "$3" \( "${skip[@]}" \) -prune \
   -o \( -type d -o -type l -o -type f $2 \) -print0 | tar --null --no-recursion --files-from=- --warning=no-file-changed --ignore-failed-read -cz`
 
 type limit struct {

@@ -86,8 +86,8 @@ A session gets five turns, each with its own prompt:
   that is. What is in the project then is the entry. Write the report before.
 - Nobody has to use all 4 hours. Finishing early earns credit.
 
-An entry is copied without folders that a build restores, such as `target` and
-`node_modules`. Packed, it may have 4 GB. If it is larger, files over 20 MB are
+An entry is copied without the folders a build restores, such as `target` and
+`node_modules`, if Git ignores them. What is committed is always copied. Packed, it may have 4 GB. If it is larger, files over 20 MB are
 left out.
 
 The draft is copied when the third turn ends, whatever its state. The judges work

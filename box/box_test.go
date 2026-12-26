@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -528,6 +529,34 @@ func TestTally(t *testing.T) {
 		s := x.in
 		if m.lead(&s); s.CPUUsec != x.cpu || s.PeakBytes != x.peak {
 			t.Errorf("sample %d: CPU %d, peak %d, want %d and %d", i, s.CPUUsec, s.PeakBytes, x.cpu, x.peak)
+		}
+	}
+}
+
+// Only what Git ignores is left out. Committed libraries stay, whatever their
+// folders are called.
+func TestPackAsksGit(t *testing.T) {
+	place(t)
+	for _, f := range []string{"vendor/cc/src/target/llvm.rs", "web/node_modules/kept/a.js", "target/debug/app", "web/py [1]*/__pycache__/x.pyc", "new/venv/y", "main.rs"} {
+		put(t, work+"/"+f, "x")
+	}
+	put(t, work+"/.gitignore", "/target\n__pycache__\n")
+	for _, a := range [][]string{{"init", "-q"}, {"add", "vendor", "web", "main.rs", ".gitignore"}, {"-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit", "-qm", "x"}} {
+		if out, err := exec.Command("git", append([]string{"-C", work}, a...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s", a, out)
+		}
+	}
+	dst := varDir + "/x.tar.gz"
+	if said, err := pack(context.Background(), dst, false); err != nil {
+		t.Fatal(err, said)
+	}
+	out, err := exec.Command("tar", "-tzf", dst).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f, want := range map[string]bool{"vendor/cc/src/target/llvm.rs": true, "web/node_modules/kept/a.js": true, "new/venv/y": true, "main.rs": true, "target/debug/app": false, "__pycache__": false} {
+		if got := strings.Contains(string(out), "/"+f); got != want {
+			t.Errorf("%s is in the copy: %t", f, got)
 		}
 	}
 }
