@@ -164,6 +164,7 @@ func (l *launcher) projectSeed(ctx context.Context, s *seed, slot round.Slot, pa
 	task := "tasks/" + slot.Program.ID
 	s.dir("work/", agentID)
 	s.dir(project, agentID)
+	s.archive(ctx, l.root, "HEAD:starter/"+slot.Language, project, agentID)
 	s.fill = l.fill(slot)
 	s.archive(ctx, l.root, "HEAD", project, agentID, append(guides, "RULES.md", task, "care", ":(exclude)care/turns", ":(exclude)care/START_HERE.md")...)
 	start, err := exec.CommandContext(ctx, "git", "-C", l.root, "show", "HEAD:care/START_HERE.md").Output()

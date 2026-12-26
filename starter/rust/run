@@ -1,0 +1,6 @@
+#!/bin/sh
+# Starts the program. clock measures its memory and CPU.
+cd "$(dirname "$0")" || exit 1
+set -- target/release/entry "$@"
+[ -x /opt/ahbs/clock ] && set -- /opt/ahbs/clock app -- "$@"
+exec "$@"

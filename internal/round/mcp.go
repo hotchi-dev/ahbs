@@ -14,6 +14,7 @@ type Server struct {
 // must not depend on whose they are. T3 Code's own are switched off too.
 var MCP = []Server{
 	{Name: "browser", What: "opens pages in Chromium, clicks, types, takes screenshots and reads the console", Command: "/usr/local/bin/playwright-mcp", Args: []string{"--config", "/opt/ahbs/browser.json"}},
+	{Name: "code", What: "finds definitions, uses, types and errors with the language servers of Go, Rust, Python and TypeScript", Command: "/opt/ahbs/code", Args: []string{"-root", "/work/project"}},
 	{Name: "docs", What: "finds current documentation of public libraries (Context7)", URL: "https://mcp.context7.com/mcp"},
 }
 
