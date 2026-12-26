@@ -71,6 +71,7 @@ Works:
 		}
 	}
 	// One judge that says nothing does not take the rest along.
+	os.RemoveAll(s.path("judged"))
 	s.put("opinion", "{}")
 	if found, said, err := s.examine(context.Background(), drafts); err != nil || len(found) != 3 || len(said) != 0 {
 		t.Errorf("%v %v %v", found, said, err)
@@ -114,17 +115,94 @@ func TestTheJudgesLeave(t *testing.T) {
 
 func TestOpinions(t *testing.T) {
 	n, bad := 50, 101
+	all := func(core int) map[string]int {
+		return map[string]int{"core": core, "reliable": 1, "extras": 0, "code": 2, "guide": 3}
+	}
 	for name, c := range map[string]struct {
-		o  opinion
-		ok bool
+		o            opinion
+		draft, entry bool
 	}{
-		"empty":     {opinion{}, false},
-		"scored":    {opinion{Works: []string{"x"}, Score: &n, Scores: map[string]int{"core": 0}}, true},
-		"too high":  {opinion{Works: []string{"x"}, Score: &bad}, false},
-		"one below": {opinion{Works: []string{"x"}, Scores: map[string]int{"core": -1}}, false},
+		"empty":            {opinion{}, false, false},
+		"scored":           {opinion{Works: []string{"x"}, Score: &n, Scores: all(0)}, true, true},
+		"without scores":   {opinion{Works: []string{"x"}}, true, false},
+		"without a whole":  {opinion{Works: []string{"x"}, Scores: all(5)}, true, false},
+		"one mark missing": {opinion{Works: []string{"x"}, Score: &n, Scores: map[string]int{"core": 9}}, true, false},
+		"too high":         {opinion{Works: []string{"x"}, Score: &bad, Scores: all(1)}, false, false},
+		"one below":        {opinion{Works: []string{"x"}, Score: &n, Scores: all(-1)}, false, false},
 	} {
-		if err := c.o.check(); (err == nil) != c.ok {
-			t.Errorf("%s: %v", name, err)
+		if err := c.o.check("draft"); (err == nil) != c.draft {
+			t.Errorf("%s, draft: %v", name, err)
+		}
+		if err := c.o.check("entry"); (err == nil) != c.entry {
+			t.Errorf("%s, entry: %v", name, err)
+		}
+	}
+}
+
+// Checks that broke are the organiser's problem and no verdict. Time that ran out is one.
+func TestBrokenChecks(t *testing.T) {
+	for code, fine := range map[string]bool{"0": true, "124": true, "137": true, "1": false, "125": false, "255": false} {
+		s := court(t)
+		s.put("exit", code)
+		var found []result
+		err := s.host(context.Background(), func() (err error) { found, _, err = s.test(context.Background(), entries); return })
+		if (err == nil) != fine || code == "124" && !strings.Contains(found[len(found)-1].Saw, "not reached") {
+			t.Errorf("exit code %s: %v, %v", code, found, err)
+		}
+	}
+	s := court(t)
+	s.Task = "route"
+	if err := s.host(context.Background(), func() error { _, _, err := s.test(context.Background(), entries); return err }); err == nil {
+		t.Error("a task without checks was judged")
+	}
+}
+
+// What was said before the launcher ended is not asked again.
+func TestJudgingGoesOn(t *testing.T) {
+	s := court(t)
+	if _, said, err := s.examine(context.Background(), drafts); err != nil || len(said) != 2 {
+		t.Fatal(said, err)
+	}
+	os.Remove(s.path("judged/draft-model-b.json"))
+	s.put("ran", "")
+	s.put("asked", "")
+	found, said, err := s.examine(context.Background(), drafts)
+	if err != nil || len(found) != 3 || len(said) != 2 || s.read("ran") != "" || strings.Count(s.read("asked"), "\n") != 1 {
+		t.Errorf("%d checks, %d opinions, %v. The checks ran again %q, judges were asked %q", len(found), len(said), err, s.read("ran"), s.read("asked"))
+	}
+}
+
+// A folder has its name only when everything is in it.
+func TestPublish(t *testing.T) {
+	d, from := t.TempDir(), t.TempDir()
+	os.WriteFile(from+"/entry-checks.jsonl", []byte("{}\n"), 0o600)
+	to := d + "/judged-entry-1"
+	if err := publish(to, from, d+"/nothing"); err == nil {
+		t.Error("published without one of its parts")
+	}
+	if all, _ := filepath.Glob(d + "/judged-entry-*"); len(all) != 0 {
+		t.Errorf("half of it counts as judged: %v", all)
+	}
+	if err := publish(to, from); err != nil {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(to + "/entry-checks.jsonl"); string(b) != "{}\n" {
+		t.Errorf("the half from before is in it: %q", b)
+	}
+}
+
+func TestTurned(t *testing.T) {
+	first := map[string]int{}
+	for i := range 90 {
+		l := turned([]string{"a", "b", "c"}, "infra-go-"+strconv.Itoa(i))
+		if len(l) != 3 || l[0] == l[1] || l[1] == l[2] {
+			t.Fatal(l)
+		}
+		first[l[0]]++
+	}
+	for m, n := range first {
+		if n < 15 || len(first) != 3 {
+			t.Errorf("%s is first %d times of 90", m, n)
 		}
 	}
 }

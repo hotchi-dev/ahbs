@@ -24,8 +24,9 @@ func TestScores(t *testing.T) {
 	}
 	const id = "infra-go-opus-2"
 	put(id, "judged-entry-20260101-000000/entry-a.json", `{"works": ["x"], "score": 1}`) // an earlier one
-	put(id, "judged-entry-20260102-000000/entry-a.json", `{"works": ["x"], "score": 60, "scores": {"core": 70, "code": 40}}`)
-	put(id, "judged-entry-20260102-000000/entry-b.json", `{"works": ["x"], "score": 75}`)
+	put(id, "judged-entry-20260102-000000/entry-a.json", `{"works": ["x"], "score": 60, "scores": {"core": 70, "reliable": 0, "extras": 0, "code": 40, "guide": 0}}`)
+	put(id, "judged-entry-20260102-000000/entry-b.json", `{"works": ["x"], "score": 75, "scores": {"core": 0, "reliable": 0, "extras": 0, "code": 0, "guide": 0}}`)
+	put(id, "part-judged-entry-20260103-000000/entry-a.json", `{"wor`) // the launcher ended while it wrote this
 	put(id, "judged-entry-20260102-000000/entry-checks.jsonl", `{"check": "./build", "ok": true, "saw": ""}`+"\n"+`{"check": "a split", "ok": false, "saw": "", "measured": {"mib_1x1000": 88.5}}`+"\n"+`{"check": "power", "ok": true, "saw": ""}`+"\n")
 	if err := l.scores(context.Background()); err != nil {
 		t.Fatal(err)

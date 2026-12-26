@@ -225,7 +225,7 @@ func config(harness, bin string) ([]byte, error) {
 		for _, s := range round.MCP {
 			only = append(only, map[string]string{"serverName": s.Name})
 		}
-		v = map[string]any{"allowedMcpServers": only, "hooks": map[string]any{"UserPromptSubmit": all, "PostToolBatch": all, "SubagentStart": all, "PreToolUse": all,
+		v = map[string]any{"allowedMcpServers": only, "attribution": map[string]string{"commit": "", "pr": ""}, "hooks": map[string]any{"UserPromptSubmit": all, "PostToolBatch": all, "SubagentStart": all, "PreToolUse": all,
 			"PostToolUse": calls, "PostToolUseFailure": calls}}
 	case "codex": // /etc/codex/requirements.toml
 		out := fmt.Sprintf("[hooks]\nmanaged_dir = %q\n", filepath.Dir(bin))

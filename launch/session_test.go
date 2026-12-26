@@ -31,8 +31,8 @@ case "$*" in
 "rm -f"*) echo "$*" >> "$FAKE/removed"; : > "$FAKE/ps" ;;
 *"thread send"*) [ -e "$FAKE/deaf" ] && exit 1; cat >> "$FAKE/sent"; echo >> "$FAKE/sent" ;;
 *"box judge tar "*) cat > /dev/null ;;
-*"/judge/checks/run"*) cat "$FAKE/checks" ;;
-*"opinion.json"*) cat "$FAKE/opinion" ;;
+*"/judge/checks/run"*) echo >> "$FAKE/ran"; cat "$FAKE/checks"; [ -e "$FAKE/exit" ] && exit "$(cat "$FAKE/exit")"; exit 0 ;;
+*"cat ~/opinion.json"*) echo >> "$FAKE/asked"; cat "$FAKE/opinion" ;;
 *"box judge "*) cat > /dev/null ;;
 *"ctl go"*) echo "$*" | sed 's/.*ctl //' >> "$FAKE/ctl"; [ -e "$FAKE/mute" ] && exit 1; echo '{}' ;;
 *" ctl "*) echo "$*" | sed 's/.*ctl //' >> "$FAKE/ctl"; echo '{}' ;;
@@ -708,7 +708,7 @@ func TestWhatContestantsGet(t *testing.T) {
 					t.Errorf("%s: %s belongs to %d", slot.ID, n, h.Uid)
 				}
 			}
-			for _, bad := range []string{"skills/ahbs", "round.json", "config", "results", "launch/", ".env", "turns/"} {
+			for _, bad := range []string{"skills/ahbs", "round.json", "/config.", "results", "launch/", ".env", "turns/"} {
 				if strings.Contains(strings.TrimPrefix(n, "work/project/"), bad) && strings.HasPrefix(n, "work/") {
 					t.Errorf("%s: %s was handed out", slot.ID, n)
 				}
@@ -835,5 +835,31 @@ func TestPod(t *testing.T) {
 	if p.Metadata.Name != "ahbs-route-rust-opus-1-abcde" || p.Spec.NodeSelector["kubernetes.io/hostname"] != "server-1" || p.Spec.AutomountServiceAccountToken == nil || *p.Spec.AutomountServiceAccountToken ||
 		c.Resources.Limits["cpu"] != "6" || c.Resources.Limits["memory"] != "6Gi" || c.Resources.Limits["ephemeral-storage"] != "64Gi" || c.Image != "localhost/ahbs-sandbox:abc" {
 		t.Errorf("%+v", p)
+	}
+}
+
+// Started again, the launcher neither forgets when a model was last at work nor ends a
+// turn before the harness had time to ask again.
+func TestSilenceSurvivesARestart(t *testing.T) {
+	s := stage(t)
+	limit := s.times.Silence
+	for _, x := range []struct {
+		what         string
+		answer, runs time.Duration // ago
+		want         bool
+	}{
+		{"never an answer, just begun", 0, time.Minute, false},
+		{"never an answer", 0, limit + time.Second, true},
+		{"a recent answer", time.Minute, 2 * limit, false},
+		{"an old answer, just begun", 2 * limit, 10 * time.Second, false},
+		{"an old answer", 2 * limit, reconnect + time.Second, true},
+	} {
+		s.gate.last = time.Time{}
+		if x.answer > 0 {
+			s.gate.last = time.Now().Add(-x.answer)
+		}
+		if got := s.silent(time.Now().Add(-x.runs)); got != x.want {
+			t.Errorf("%s: %t", x.what, got)
+		}
 	}
 }

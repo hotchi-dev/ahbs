@@ -248,7 +248,8 @@ type event struct {
 		ID   string
 		Name string
 		Args struct {
-			Server string `json:"ServerName"`
+			Server  string `json:"ServerName"`
+			Command string `json:"CommandLine"`
 		}
 	} `json:"toolCall"`
 	Conv     string `json:"conversationId"`
@@ -261,18 +262,35 @@ func (e event) server() string {
 		name, _, _ := strings.Cut(rest, "__")
 		return name
 	}
-	return e.ToolAG.Args.Server
+	if e.ToolAG.Args.Server != "" {
+		return e.ToolAG.Args.Server
+	}
+	if rest, ok := strings.CutPrefix(e.ToolAG.Name, "mcp_"); ok && rest != "tool" { // Antigravity's other form
+		name, _, _ := strings.Cut(strings.TrimPrefix(rest, "_"), "_")
+		return name
+	}
+	return ""
 }
 
 // report tells the sandbox that a call to an MCP server begins or has ended. Its
 // time is not work. Without an answer the time counts, and nothing else happens.
 func (c clock) report(e event, ended bool) {
-	if c.box == "" || !round.Listed(e.server()) {
+	if !round.Free(e.server()) {
 		return
 	}
-	q := url.Values{"id": {cmp.Or(e.Use, e.ToolAG.ID, e.Agent+" "+e.server())}, "server": {e.server()}}
+	q := url.Values{"id": {cmp.Or(e.Use, e.ToolAG.ID, e.Agent+" "+e.server())}, "agent": {e.Agent}, "server": {e.server()}}
 	if ended {
 		q.Set("ended", "1")
+	}
+	c.post(q)
+}
+
+// over ends whatever calls an agent still has open.
+func (c clock) over(e event) { c.post(url.Values{"agent": {e.Agent}, "ended": {"all"}}) }
+
+func (c clock) post(q url.Values) {
+	if c.box == "" {
+		return
 	}
 	web := http.Client{Timeout: time.Second, Transport: &http.Transport{}} // which asks no proxy
 	r, err := web.Post(c.box+round.CallPath+"?"+q.Encode(), "", nil)
@@ -285,10 +303,10 @@ func (c clock) report(e event, ended bool) {
 
 // commits says whether a tool call only saves the work.
 func commits(e event) bool {
-	return committing.MatchString(e.Input.Command)
+	return committing.MatchString(e.Input.Command + e.ToolAG.Args.Command)
 }
 
-var committing = regexp.MustCompile(`^\s*git (add|commit)[^;|<>$` + "`" + `]*$`)
+var committing = regexp.MustCompile(`^[ \t]*git (add|commit)[^;|&<>$\n\r` + "`" + `]*$`)
 
 // claudeHelpers are the models a Claude lead may pass to its Agent tool.
 var claudeHelpers = []string{"", "opus", "sonnet", "haiku"}
@@ -326,14 +344,16 @@ func (c clock) hook(harness string, in io.Reader, out io.Writer) error {
 		} else if strings.Contains(e.Tool+e.ToolAG.Name, "t3-code") || e.ToolAG.Args.Server == "t3-code" {
 			why = "The tools of T3 Code itself are not part of this event. Use your own subagents and the browser and docs servers."
 		} else if e.server() != "" && !round.Listed(e.server()) {
-			why = "Every contestant has the same two MCP servers, browser and docs. Others are not part of this event."
+			why = "Every contestant has the same MCP servers: browser, docs and code. Others are not part of this event."
 		} else if harness == "claude" && (e.Tool == "Agent" || e.Tool == "Task") && !slices.ContainsFunc(claudeHelpers, func(m string) bool {
 			return m == e.Input.Model || m != "" && strings.HasPrefix(e.Input.Model, "claude-"+m)
 		}) {
 			why = "Helpers in this event are limited to Opus, Sonnet and Haiku."
 		}
-		if why == "" {
+		if round.Free(e.server()) && why == "" {
 			c.report(e, false)
+		} else { // whoever does something else does not wait
+			c.over(e)
 		}
 		switch {
 		case harness == "antigravity" && why == "":
@@ -354,6 +374,10 @@ func (c clock) hook(harness string, in io.Reader, out io.Writer) error {
 		case "antigravity":
 			return send(map[string]any{})
 		}
+	}
+
+	if name == "PostToolBatch" || name == "PreInvocation" { // all calls of this agent are over
+		c.over(e)
 	}
 
 	// Codex fires once per tool call. Parallel calls belong to one turn, so

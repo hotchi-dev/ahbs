@@ -214,6 +214,9 @@ func (s *session) fresh(ctx context.Context, text string, budget time.Duration) 
 		files.dir("work/", agentID)
 		files.dir(project, agentID)
 		files.file(project+"README.md", 0o644, []byte("A folder for a short test.\n"))
+		files.file(project+"go.mod", 0o644, []byte("module birds\n\ngo 1.27\n"))
+		files.file(project+"main.go", 0o644, []byte("package main\n\nfunc main() { println(plover(2)) }\n"))
+		files.file(project+"bird.go", 0o644, []byte("package main\n\n// Birds of the shore.\n\nconst feet = 2\n\nfunc plover(n int) int { return n * feet }\n"))
 	} else {
 		s.l.projectSeed(ctx, files, s.Slot, s.Pace)
 	}

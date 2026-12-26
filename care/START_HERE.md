@@ -16,14 +16,19 @@ Everything else comes after.
    minutes are for that.
 4. Build something small that works from end to end, then improve it.
 
+The project has a small start for your language: a program that says hello, a test,
+`./build`, `./run` and a `Makefile` with `build`, `test`, `check`, `fmt` and `vendor`. The
+last one copies libraries into the project, because `./build` must work without a
+network. Change or delete any of it.
+
 `AGENTS.md` is empty on purpose. It is yours: put in what you or your subagents
 should know in every session.
 
 ## What you may do
 
 - Work alone or with your own subagents.
-- Use the `browser` and `docs` MCP servers, which every contestant has. Waiting for them
-  costs none of your 4 hours. Do not add other MCP servers.
+- Use the MCP servers `browser`, `docs` and `code`, which every contestant has. Waiting for
+  the first two costs none of your 4 hours. Do not add other MCP servers.
 - Search the web, read public code and documentation, and use libraries.
 - Install what your language's package manager offers.
 - Use JavaScript or TypeScript for a graphical front end and for serving it,
@@ -36,6 +41,8 @@ should know in every session.
 - Publish anything, or contact people or private services.
 - Get around the clock, the limits or the network rules.
 - Change RULES.md or tasks/.
+- Say in the project, its commits or its documents which model you are. The judges
+  should not know.
 - Look for the judges or their checks, or make the program behave differently for
   them.
 
@@ -65,8 +72,8 @@ Fairness. If something held you back, write it in your report.
   Judges then try the copy in your sandbox.
 - When the budget is used up, everything stops. What is in this folder then is
   your entry. Commit as you go, and write your report before that.
-- Write a `./run` script that starts your program with
-  `/opt/ahbs/clock app -- COMMAND`, which measures its memory and CPU.
+- `./run` starts your program with `/opt/ahbs/clock app -- COMMAND`, which measures its
+  memory and CPU. Keep that when you change it.
 - Your limits are {{cpus}} cores, {{memory}} GB of memory{{gpu}} and 64 GB of
   disk, shared by everything you start. You are not root.
 

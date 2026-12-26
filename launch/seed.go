@@ -126,7 +126,7 @@ func shorter(pace int) string {
 		text := strings.Replace(d.Round(time.Second).String(), "m0s", "m", 1)
 		return strings.Replace(text, "h0m", "h", 1)
 	}
-	return fmt.Sprintf("\n**This session has a short schedule.** Every time in these texts and in RULES.md is divided by %d. The budget is %s of work, "+
+	return fmt.Sprintf("\n**This session has a short schedule.** The times in these texts and in RULES.md are divided by %d, and the shortest of them a little less. The budget is %s of work, "+
 		"building begins at %s, debugging at %s, and it is stopped after %s. Plan for that: a small core that works, then what fits.\n",
 		pace, brief(t.Budget), brief(t.Turns[1].At), brief(t.Turns[2].At), brief(t.Turns[2].Max))
 }

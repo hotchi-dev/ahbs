@@ -180,8 +180,8 @@ anywhere is removed before it goes on.
 - **No network of its own.** Containers and VMs reach public HTTPS sites through
   the launcher, and nothing private. Pods use the cluster's network, so apply
   [`nodes/k3s.yaml`](nodes/k3s.yaml) first.
-- **The same tools.** Every harness has the same two MCP servers, a browser and
-  library documentation, and no others ([`mcp.go`](internal/round/mcp.go)).
+- **The same tools.** Every harness has the same MCP servers, a browser, library
+  documentation and language servers, and no others ([`mcp.go`](internal/round/mcp.go)).
 - **Its own clockwork.** `box` runs as root inside, out of the agent's reach. It
   records CPU and memory every second and keeps the session's time. Between two
   turns it freezes what the lead left running. When a debug turn or the budget is

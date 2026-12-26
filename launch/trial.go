@@ -289,7 +289,8 @@ const question = `This is a short rehearsal. Do exactly these steps and nothing 
 2. Start one subagent of yours that runs "uname -m" and reports the result.
 3. With the MCP server "docs", look up the library id of three.js.
 4. With the MCP server "browser", open data:text/html,<title>kingfisher</title> and read the title.
-Then reply with the results of steps 2, 3 and 4 and with how many minutes are left until your next turn. If something did not work, say UNKNOWN and why. Another message follows. Do what it asks.`
+5. With the MCP server "code", find where plover is defined, asking for the file main.go. Give the file and line.
+Then reply with the results of steps 2 to 5 and with how many minutes are left until your next turn. If something did not work, say UNKNOWN and why. Another message follows. Do what it asks.`
 
 const notes = "Rehearsal feedback: create the file answer.txt in the project with the single word heron in it. Nothing else is wrong.\n"
 
@@ -358,7 +359,7 @@ func (l *launcher) trial(ctx context.Context) error {
 		}
 		b, _ := os.ReadFile(filepath.Join(s.dir, "usage.json"))
 		json.Unmarshal(b, &u)
-		tools := strings.Contains(said, "mrdoob/three.js") && strings.Contains(said, "kingfisher")
+		tools := strings.Contains(said, "mrdoob/three.js") && strings.Contains(said, "kingfisher") && strings.Contains(said, "bird.go") && strings.Contains(said, "7")
 		var st boxState // it has what the calls to these servers took
 		b, _ = os.ReadFile(s.path("state.json"))
 		json.Unmarshal(b, &st)
