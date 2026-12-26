@@ -227,11 +227,13 @@ func readResults(path string) (out []result, err error) {
 
 // outcome sums up the checks of an entry: finished when all work, failed when
 // nothing beyond building and starting does, and open in between. A check that
-// could not be tried leaves it open.
+// could not be tried leaves it open. Extra credit does not count here.
 func outcome(found []result) (word string, n [3]int) {
 	beyond := 0
 	for _, r := range found {
 		switch {
+		case strings.HasPrefix(r.Check, "extra: "):
+			continue
 		case r.OK == nil:
 			n[2]++
 		case *r.OK:
@@ -243,7 +245,7 @@ func outcome(found []result) (word string, n [3]int) {
 		}
 	}
 	switch {
-	case len(found) == 0:
+	case n == [3]int{}:
 		return "", n
 	case n[1]+n[2] == 0:
 		return "finished", n

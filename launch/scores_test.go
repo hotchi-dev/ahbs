@@ -103,9 +103,9 @@ func TestOutcome(t *testing.T) {
 		t.Errorf("nothing beyond the build was tried: %q", got)
 	}
 	for want, found := range map[string][]result{
-		"finished": {{Check: "./build", OK: &yes}, {Check: "x", OK: &yes}},
+		"finished": {{Check: "./build", OK: &yes}, {Check: "x", OK: &yes}, {Check: "extra: y"}},
 		"open":     {{Check: "x", OK: &yes}, {Check: "y"}},
-		"failed":   {{Check: "./build", OK: &yes}, {Check: "x", OK: &no}},
+		"failed":   {{Check: "./build", OK: &yes}, {Check: "x", OK: &no}, {Check: "extra: y", OK: &yes}},
 		"":         nil,
 	} {
 		if got, _ := outcome(found); got != want {

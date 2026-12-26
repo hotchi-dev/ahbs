@@ -148,6 +148,9 @@ result, for example memory over time, so that it can be read another way later.
 A folder `given` next to `run` is for the AI judges. They find it at
 `/judge/home/given/`: for example a real world save to open.
 
+The name of a check for extra credit begins with `extra: `. It is in the letter and in
+the tables, but does not decide whether an entry is finished.
+
 Leave `ok` out when a check could not be tried. For a draft it has 15 minutes, for
 an entry an hour. The contestant reads these lines, so they must not say what the
 check does beyond its name. Do not publish the checks.
