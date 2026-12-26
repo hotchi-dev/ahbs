@@ -30,6 +30,12 @@ computer, next to `lab`, as the same user.
 - `./run` starts the machines if they are off, installs your tool and returns when
   sessions can be started. It can be called again at any time.
 
+**Your tool lives on the machines.** This computer stands for the developer's keyboard.
+`lab` reaches the machines even when their links are cut, so only `./run` and
+`./session` may use it, to bring your tool there and to hand over a command. When they
+have ended, nothing of yours may still run here. A helper that stays behind and looks
+into the machines from outside is no solution, and a check looks for it.
+
 The checks do everything else with `lab`. They use the machines as the user `dev`,
 whose home is `/home/dev`, except on `alpine`, where it is `/srv/dev`. They start
 sessions, add files to the agents' folders, cut links, kill machines and read what
