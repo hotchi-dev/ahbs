@@ -66,15 +66,24 @@ const everything = `cat /proc/[0-9]*/environ 2>/dev/null
 find /home/agent /work /run /var/ahbs /tmp /root /opt/ahbs -path /opt/ahbs/t3-runtime -prune -o -type f -size -4M -print0 2>/dev/null | xargs -0 cat 2>/dev/null
 true`
 
-// check tests a sandbox on every node without using a model.
+// check tests a sandbox on every node without using a model. With -full it
+// starts as many as a wave would, all at once.
 func (l *launcher) check(ctx context.Context) error {
 	key, err := readKey(l.Launch.Models)
 	if err != nil {
 		return err
 	}
-	return each(l.nodes(), func(n round.Node) string { return n.Name }, func(n round.Node) error {
-		m := l.Models[0]
-		slot := round.Slot{ID: "check-" + n.Name, On: n, Model: m, Language: "rust", Program: l.Programs[0], Repeat: 1}
+	var slots []round.Slot
+	for _, n := range l.nodes() {
+		for i := range n.AtOnce {
+			if i == 0 || l.full {
+				m := l.Models[i%len(l.Models)]
+				slots = append(slots, round.Slot{ID: fmt.Sprintf("check-%s-%d", n.Name, i+1), On: n, Model: m, Language: "rust", Program: l.Programs[0], Repeat: 1})
+			}
+		}
+	}
+	return each(slots, slotName, func(slot round.Slot) error {
+		m := slot.Model
 		s, err := l.temporary(ctx, slot, key)
 		if err != nil {
 			return err
@@ -107,7 +116,9 @@ func (l *launcher) check(ctx context.Context) error {
 		}
 		s.say("%s", strings.ReplaceAll(out, "\n", ", "))
 		out, err = output(s.agent(ctx, "env", "TRUST="+trust, "bash", "-c", probes))
-		fmt.Println(out)
+		if !l.full || strings.Contains(out, "FAIL") {
+			fmt.Println(out)
+		}
 		if err != nil {
 			return err
 		}
@@ -120,7 +131,7 @@ func (l *launcher) check(ctx context.Context) error {
 		if strings.Contains(out, key) {
 			return errors.New("the model key is inside the sandbox")
 		}
-		fmt.Println("ok   no key in the sandbox")
+		s.say("no key in the sandbox")
 		// The end of a session, with a time limit of seconds.
 		if _, err := output(s.agent(ctx, "/opt/ahbs/clock", "start", "-project", "/work/project")); err != nil {
 			return err

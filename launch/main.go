@@ -2,7 +2,7 @@
 // the nodes in config.local.json.
 //
 //	launch image  [-node N]            build the sandbox image and put it on the nodes
-//	launch check  [-node N]            start an empty sandbox on each node and test it, without a model
+//	launch check  [-node N] [-full]    test an empty sandbox on each node, or a full wave of them, without a model
 //	launch trial  -node N [-model M]   a two-minute rehearsal with each model, to test the whole path
 //	launch run    -wave W|-only IDS    run sessions, or pick up the ones that are running
 //	launch status                      where every session is
@@ -34,7 +34,7 @@ import (
 type options struct {
 	node, only, model string
 	wave              int
-	yes, keep         bool
+	yes, keep, full   bool
 }
 
 // launcher holds the plan and the place results go to.
@@ -65,6 +65,7 @@ func run() error {
 	fs.StringVar(&l.model, "model", "", "only this model, by its short name")
 	fs.IntVar(&l.wave, "wave", 0, "the wave to run")
 	fs.BoolVar(&l.yes, "yes", false, "really use the models")
+	fs.BoolVar(&l.full, "full", false, "check as many sandboxes at once as a wave has")
 	fs.BoolVar(&l.keep, "keep", false, "leave the sandboxes in place afterwards")
 	fs.Parse(os.Args[2:])
 	var err error

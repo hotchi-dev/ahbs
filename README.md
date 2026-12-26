@@ -66,6 +66,7 @@ config that leaves out a set or plans one twice. A node without sets is a spare.
 go build -o bin/launch ./launch
 bin/launch image                      # build the sandbox and put it on every node
 bin/launch check                      # test an empty sandbox on every node, no model used
+bin/launch check -full                # the same with as many at once as a wave has
 bin/launch trial -node NAME -yes      # a two-minute rehearsal with each model
 bin/launch run -wave 1                # list what would run, then add -yes
 bin/launch status
@@ -135,8 +136,10 @@ sent each time. To use the clock elsewhere, write `clock config HARNESS` to:
   the prompt over the draft, the judges' feedback and the clock to the saved
   entry, with one subagent each.
 - Tested without a model: `launch check` on VMs under Linux, on containers with
-  Podman, and on Colima VMs on an Apple silicon Mac.
-- Not tested yet: pods, a session of full length, and many sessions at once.
+  Podman, and on Colima VMs on an Apple silicon Mac. With `-full`, ten VMs and
+  four containers at once.
+- Tested by killing the launcher during a session: the restarted one went on.
+- Not tested yet: pods, and sessions of full length.
 - Not built yet: `lab`, the command that runs the four distributions of the
   infrastructure task. `launch run` refuses that task until it exists.
 - The scripts that run judges and hidden checks are not here. The PDF skill
