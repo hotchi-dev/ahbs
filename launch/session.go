@@ -22,13 +22,14 @@ import (
 	"github.com/hotchi-dev/ahbs/usage"
 )
 
-// The draft is copied after planning and implementation. RULES.md and
-// clock/main.go have the same phases.
-const (
-	draftAt     = 2 * time.Hour
-	feedbackFor = 30 * time.Minute
-	poll        = 15 * time.Second
-)
+const poll = 15 * time.Second
+
+// turn is one of the session's, with its prompt. {{feedback}} in it becomes what
+// the judges said.
+type turn struct {
+	round.Turn
+	Text string
+}
 
 // record is run.json, everything the launcher knows about a session. A
 // restarted launcher continues from it.
@@ -42,9 +43,13 @@ type record struct {
 	Started                                 *time.Time `json:",omitempty"` // the same by the clock in the sandbox
 	Idle                                    *time.Time `json:",omitempty"` // the lead stopped working
 	Ended                                   *time.Time `json:",omitempty"`
-	Worked                                  string     `json:",omitempty"` // from the prompt to the last answer of a model
+	Worked                                  string     `json:",omitempty"` // of its budget, as the sandbox counts
 	Why                                     string     `json:",omitempty"`
-	Feedback                                string     `json:",omitempty"` // left, or sent
+	Turn                                    int        // prompts that arrived
+	Free                                    string     `json:",omitempty"` // between the turns, not part of the budget
+	Halted                                  int        // turns that were ended by their limit
+	Judging                                 *time.Time `json:",omitempty"` // the lead was done with what the judges look at
+	Feedback                                string     `json:",omitempty"` // sent, or none
 	Resumed                                 int        // times the lead was told to go on after an error
 	T3                                      string     `json:",omitempty"` // the thread's state
 	Notes                                   []string   `json:",omitempty"`
@@ -59,10 +64,11 @@ type session struct {
 	lock     *os.File
 	unlink   context.CancelFunc // of the connection that is up
 	fetching atomic.Bool        // the draft
-	length   time.Duration      // of the session, once it is over
 	temp     bool               // not part of the round
 	quiet    int                // looks in a row that found nothing running
 	gate     *gate
+	turns    []turn
+	grace    time.Duration // from a turn's limit until it is ended
 }
 
 func (l *launcher) dir(id string) string { return filepath.Join(l.results, "sessions", id) }
@@ -91,7 +97,12 @@ func (l *launcher) session(ctx context.Context, slot round.Slot, key string, emp
 	if err != nil {
 		return nil, err
 	}
-	s = &session{sandbox: sandbox{h, slot.ID, tag}, Slot: slot, dir: l.dir(slot.ID)}
+	s = &session{sandbox: sandbox{host: h, id: slot.ID, tag: tag, limits: l.For(slot.Program, slot.On)}, Slot: slot, dir: l.dir(slot.ID)}
+	if slot.Program.KVM {
+		if _, s.lab, err = l.labPack(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -191,18 +202,18 @@ func (s *session) setup(ctx context.Context, files []byte) error {
 }
 
 // begin sends the prompt. The clock starts first, so nothing is unmeasured.
-func (s *session) begin(ctx context.Context, text string, draft, end time.Duration) error {
+func (s *session) begin(ctx context.Context, text string, budget time.Duration) error {
 	if _, err := output(s.agent(ctx, "/opt/ahbs/clock", "start", "-project", "/work/project")); err != nil {
 		return err
 	}
 	// From here on a restarted launcher must look for the thread before it
 	// throws anything away. box knows that the session has started.
-	st, err := s.ctl(ctx, fmt.Sprintf("start?draft=%s&end=%s", draft, end))
+	st, err := s.ctl(ctx, fmt.Sprintf("start?budget=%s", budget))
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	s.Started, s.Sent = st.Started, &now
+	s.Started, s.Sent, s.Turn = st.Started, &now, 1
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -213,7 +224,26 @@ func (s *session) begin(ctx context.Context, text string, draft, end time.Durati
 	if err != nil {
 		return fmt.Errorf("start the thread: %w", err)
 	}
+	// T3 Code ignores a settings file it does not understand and would then ask
+	// for every command.
+	if mode, err := s.mode(ctx, find(out, "threadId")); err != nil || mode != "full-access" {
+		return errors.Join(err, fmt.Errorf("the session's settings do not apply, its mode is %q", mode))
+	}
 	return s.running(find(out, "threadId"))
+}
+
+func (s *session) mode(ctx context.Context, thread string) (string, error) {
+	out, err := output(s.t3(ctx, "thread", "show", thread, "--messages", "1", "--json"))
+	return find(out, "runtimeMode"), err
+}
+
+// confirm tells the sandbox that the prompt of a turn arrived. Until then the
+// lead's time runs on trial. If this fails, the next look says it again.
+func (s *session) confirm(n int) error {
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+	_, err := s.ctl(ctx, "go?n="+strconv.Itoa(n))
+	return err
 }
 
 func (s *session) running(thread string) error {
@@ -221,7 +251,10 @@ func (s *session) running(thread string) error {
 		return errors.New("T3 Code gave no thread id")
 	}
 	s.Thread, s.Status = thread, "running"
-	return s.save()
+	if err := s.save(); err != nil {
+		return err
+	}
+	return s.confirm(1)
 }
 
 // find returns the first string field with this name anywhere in some JSON.
@@ -274,26 +307,30 @@ func (t thread) idle() bool {
 
 // thread reads the state and what the lead said in its last n messages.
 func (s *session) thread(ctx context.Context, n int) (t thread, said string, err error) {
+	t, all, err := s.messages(ctx, n, "assistant")
+	return t, strings.Join(all, "\n"), err
+}
+
+func (s *session) messages(ctx context.Context, n int, role string) (t thread, said []string, err error) {
 	ctx, stop := context.WithTimeout(ctx, time.Minute)
 	defer stop()
 	out, err := output(s.t3(ctx, "thread", "show", s.Thread, "--messages", strconv.Itoa(n), "--json"))
 	if err != nil {
-		return t, "", err
+		return t, nil, err
 	}
 	var v struct {
 		Thread   thread
 		Messages []struct{ Role, Text string }
 	}
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
-		return t, "", err
+		return t, nil, err
 	}
-	var all []string
 	for _, m := range v.Messages {
-		if m.Role == "assistant" {
-			all = append(all, strings.TrimSpace(m.Text))
+		if m.Role == role {
+			said = append(said, strings.TrimSpace(m.Text))
 		}
 	}
-	return v.Thread, strings.Join(all, "\n"), nil
+	return v.Thread, said, nil
 }
 
 // tell sends the lead a message. It is at work again from then on, even if it
@@ -308,9 +345,6 @@ func (s *session) tell(ctx context.Context, text string) error {
 	return err
 }
 
-// feedbackPath is in a folder only root can change. /work is not.
-const feedbackPath = "/opt/ahbs/feedback.md"
-
 func (s *session) path(n string) string { return filepath.Join(s.dir, n) }
 
 func (s *session) have(n string) bool {
@@ -318,9 +352,38 @@ func (s *session) have(n string) bool {
 	return err == nil
 }
 
+// pace waits until the next look. Looking costs the sandbox a little work, so it
+// is rare, unless the lead may just have stopped: no model has been asked
+// anything for a few seconds. What it takes to notice that is the lead's time.
+func (s *session) pace(ctx context.Context) error {
+	for began := time.Now(); ; {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+		last := s.gate.lastAnswer()
+		if time.Since(began) >= poll || time.Since(began) >= 5*time.Second && s.gate.asked() == 0 && last.After(began.Add(-poll)) && time.Since(last) > 3*time.Second {
+			return nil
+		}
+	}
+}
+
+// clocked notes what the sandbox says about the lead's time.
+func (s *session) clocked(st boxState) {
+	s.Worked = st.Used.Round(time.Second).String()
+	if s.Free = ""; st.Free > 0 {
+		s.Free = st.Free.Round(time.Second).String()
+	}
+}
+
+// restart is how long T3 Code may be silent before it is started again.
+const restart = 5 * time.Minute
+
 // watch looks after a running session until it is over and says why it ended.
 func (s *session) watch(ctx context.Context) (why string, err error) {
-	lost := time.Time{}
+	var lost, deaf time.Time
+	stuck, again := 0, 0
 	ctx, stop := context.WithCancel(ctx)
 	defer func() { // whoever saves the session fetches the draft again
 		stop()
@@ -329,10 +392,8 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 		}
 	}()
 	for {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(poll):
+		if err := s.pace(ctx); err != nil {
+			return "", err
 		}
 		st, err := s.status(ctx)
 		if err != nil {
@@ -347,7 +408,7 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 		}
 		lost = time.Time{}
 		if st.Stopped {
-			return "time limit", nil
+			return "budget used up", nil
 		}
 		if s.have("finish") {
 			return "ended by the organiser", nil
@@ -360,13 +421,36 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 				if err := s.fetch(ctx, s.path("draft.tar.gz"), "cat", "/var/ahbs/draft.tar.gz"); err != nil {
 					s.say("%v", err)
 				} else {
-					s.say("the draft is ready for the judges: %s%s", s.path("draft.tar.gz"), late(st))
+					s.say("the draft is ready for the judges, who have %s: %s", round.Judging, s.path("draft.tar.gz"))
 				}
 			}()
 		}
 		t, _, err := s.thread(ctx, 1)
-		if err != nil {
-			continue // T3 Code may be starting again; box has its own time limit
+		if err != nil { // T3 Code may be starting again
+			if deaf.IsZero() {
+				deaf = time.Now()
+			}
+			switch gone := time.Since(deaf); {
+			case gone > 4*restart:
+				return "T3 Code stopped answering", nil
+			case gone > restart*time.Duration(again+1):
+				again++
+				s.say("T3 Code does not answer and is started again: %v", err)
+				s.ctl(ctx, "t3?again=1")
+			}
+			continue
+		}
+		deaf, again = time.Time{}, 0
+		// Nothing of a halted turn is left, whatever T3 Code still waits for.
+		// Started again, it sees that itself.
+		if !st.Halted || t.idle() {
+			stuck = 0
+		} else if stuck++; stuck%10 == 0 {
+			if stuck > 40 {
+				return "T3 Code did not let go of a turn that was over", nil
+			}
+			s.say("T3 Code still waits for a turn that is over and is started again")
+			s.ctl(ctx, "t3?again=1")
 		}
 		s.T3 = t.Status
 		now := time.Now().UTC()
@@ -382,82 +466,194 @@ func (s *session) watch(ctx context.Context) (why string, err error) {
 		} else if done != "" {
 			return done, nil
 		}
-		s.Worked = s.worked()
+		if st.Work == nil && s.Turn < len(s.turns) {
+			s.T3 = "waits for turn " + strconv.Itoa(s.Turn+1)
+			if s.turns[s.Turn].Judged {
+				s.T3 = "waits for the judges"
+			}
+		}
+		s.clocked(st)
 		if err := s.save(); err != nil {
 			s.say("%v", err) // a full disk here must not end a session there
 		}
 	}
 }
 
-// step does what the state calls for: answer, resume, hand over feedback, end.
+// step does what the state calls for: answer, stop the lead's time, resume, send
+// the next turn, end. The sandbox knows how far the session is. The launcher may
+// have been away, or ended in the middle of any of this.
 func (s *session) step(ctx context.Context, st boxState, t thread) (done string, err error) {
-	if t.PendingRequestCount > 0 {
+	working := st.Work != nil
+	if st.Turn > s.Turn && !st.Held { // the launcher ended before it wrote this down
+		if s.turns[st.Turn-1].Judged && s.Feedback == "" {
+			s.Feedback = map[bool]string{true: "sent", false: "none"}[s.have("feedback.md")]
+		}
+		s.Turn = st.Turn
+	}
+	if t.PendingRequestCount > 0 && working {
 		s.say("asked a question")
 		return "", s.tell(ctx, "Nobody can answer questions during the run. Decide yourself and go on.")
 	}
-	if now := time.Now(); now.After(*st.End) {
-		return "", nil // box ends it
-	}
-	notes, err := os.ReadFile(s.path("feedback.md"))
-	if err == nil && s.Feedback == "" && !s.inTime(st) {
-		s.Feedback = "too late"
-		s.say("feedback came after its half hour and is not passed on")
-	}
-	if err == nil && s.Feedback == "" && slices.Contains(st.Copied, "draft") {
-		// The clock tells a working lead about this file on its next turn.
-		if err := s.write(ctx, bytes.NewReader(notes), "sh", "-c", "cat > "+feedbackPath+".part && chmod 644 "+feedbackPath+".part && mv "+feedbackPath+".part "+feedbackPath); err != nil {
-			return "", err
+	if !t.idle() {
+		// It was not done after all, or a message arrived that T3 Code had
+		// reported as refused.
+		if st.Halted || working && !st.Held {
+			return "", nil
 		}
-		s.Feedback = "left"
-		s.say("feedback delivered")
+		if st.Held { // is it this turn's prompt that keeps it busy?
+			if there, err := s.arrived(ctx, st.Turn); err != nil || !there {
+				return "", err
+			}
+		}
+		if _, err = s.turn(ctx, st.Turn); err == nil {
+			err = s.confirm(st.Turn)
+		}
+		return "", err
+	}
+	if st.Turn > s.Turn { // the launcher ended, or T3 Code refused, between the two
+		return "", s.next(ctx, st)
+	}
+	if working && st.Held { // or what it has worked would not count
+		return "", s.confirm(st.Turn)
+	}
+	if working {
+		// A provider error ends the turn. Going on costs the session its time,
+		// as the rules say, but not the run.
+		if t.Status == "failed" || t.Status == "interrupted" {
+			if wait := time.Minute * time.Duration(min(s.Resumed, 5)); s.quiet < 2 || s.Idle != nil && time.Since(*s.Idle) < wait {
+				return "", nil // longer each time, up to five minutes
+			}
+			s.Resumed++
+			s.say("stopped with an error, resuming (%d)", s.Resumed)
+			return "", s.tell(ctx, "Your last turn ended with an error. Go on where you stopped.")
+		}
+		_, err := s.ctl(ctx, "pause")
+		return "", err
 	}
 	if s.quiet < 2 {
 		return "", nil
 	}
-	// A provider error ends the turn. Going on costs the session its time, as
-	// the rules say, but not the run.
-	if t.Status == "failed" || t.Status == "interrupted" {
-		if wait := time.Minute * time.Duration(min(s.Resumed, 5)); s.Idle != nil && time.Since(*s.Idle) < wait {
-			return "", nil // longer each time, up to five minutes
+	if st.Broken {
+		s.say("the sandbox was down, resuming")
+		if _, err := s.turn(ctx, st.Turn); err != nil {
+			return "", err
 		}
-		s.Resumed++
-		s.say("stopped with an error, resuming (%d)", s.Resumed)
-		return "", s.tell(ctx, "Your last turn ended with an error. Go on where you stopped.")
+		return "", s.tell(ctx, "The computer went down for a while. That time is not counted. Go on where you stopped.")
 	}
-	switch {
-	case s.Feedback == "left":
-		if told, err := output(s.agent(ctx, "/opt/ahbs/clock", "told")); err == nil && told == "yes" {
-			return "finished", nil
+	if s.Turn >= len(s.turns) {
+		if st.Halted {
+			s.Halted++
 		}
-		if err := s.tell(ctx, "The judges' feedback on your draft is below. You have until the time limit to act on it.\n\n"+string(notes)); err != nil {
-			return "", err // again at the next look
-		}
-		s.Feedback = "sent"
-	case s.Feedback == "sent":
 		return "finished", nil
-	case time.Now().After(st.Draft.Add(feedbackFor)):
-		return "finished without feedback", nil
 	}
-	return "", nil
+	if s.Sent == nil || time.Since(*s.Sent) < s.turns[s.Turn].At {
+		return "", nil
+	}
+	return "", s.next(ctx, st)
 }
 
-// late says when a draft shows more than two hours of work.
-func late(st boxState) string {
-	if st.Draft == nil || st.DraftOf == nil || st.DraftOf.Sub(*st.Draft) < time.Minute {
-		return ""
-	}
-	return fmt.Sprintf(" (copied %s late, because an earlier copy failed)", st.DraftOf.Sub(*st.Draft).Round(time.Second))
+// turn lets the lead's time run in this turn. Asking again changes nothing.
+func (s *session) turn(ctx context.Context, n int) (boxState, error) {
+	return s.ctl(ctx, fmt.Sprintf("turn?n=%d&max=%s&grace=%s", n, s.turns[n-1].Max, s.grace))
 }
 
-// inTime says whether the judges handed in their notes before the time for that
-// was over. When they are delivered, which can be later, does not matter.
-func (s *session) inTime(st boxState) bool {
+// arrived looks whether the thread has a turn's prompt.
+func (s *session) arrived(ctx context.Context, n int) (bool, error) {
+	first, _, _ := strings.Cut(strings.TrimSpace(s.turns[n-1].Text), "\n")
+	_, got, err := s.messages(ctx, 1000, "user")
+	return slices.ContainsFunc(got, func(m string) bool { return strings.HasPrefix(m, first) }), err
+}
+
+// next sends the turn after the last one that arrived. It can be asked again
+// after every way to fail: the prompt is not sent when the thread has it.
+func (s *session) next(ctx context.Context, st boxState) error {
+	next := s.turns[s.Turn]
+	text, heard := next.Text, s.Feedback
+	if next.Judged {
+		notes, h, err := s.judged(ctx, st)
+		if err != nil || h == "" {
+			return err
+		}
+		text, heard = strings.ReplaceAll(text, "{{feedback}}", notes), h
+	}
+	there := false
+	if st.Turn > s.Turn { // tried before, and nobody knows how that ended
+		var err error
+		if there, err = s.arrived(ctx, s.Turn+1); err != nil {
+			return err
+		}
+	}
+	if _, err := s.turn(ctx, s.Turn+1); err != nil {
+		return err
+	}
+	if !there {
+		if err := s.tell(ctx, text); err != nil {
+			_, e := s.ctl(ctx, "pause") // the lead does not know that its time runs
+			return errors.Join(err, e)
+		}
+	}
+	if err := s.confirm(s.Turn + 1); err != nil {
+		return err // the next look finds the prompt and says it again
+	}
+	if st.Halted {
+		s.Halted++
+	}
+	s.Turn, s.Feedback = s.Turn+1, heard
+	s.say("turn %d of %d: %s", s.Turn, len(s.turns), next.Name)
+	return nil
+}
+
+// copying is how long a draft may take to get to the judges.
+const copying = 30 * time.Minute
+
+// judged has the draft copied and waits for what the judges say about it. heard
+// is empty as long as there is reason to wait.
+func (s *session) judged(ctx context.Context, st boxState) (text, heard string, err error) {
+	if s.Feedback != "" {
+		b, err := os.ReadFile(s.path("feedback.md"))
+		if s.Feedback == "none" || err != nil {
+			return "The judges sent no feedback. Compare your work with the task yourself.", "none", nil
+		}
+		return said(b), "sent", nil
+	}
+	now := time.Now().UTC()
+	if s.Judging == nil {
+		s.Judging = &now
+	}
+	if !s.have("draft.tar.gz") {
+		switch {
+		case st.NoDraft || time.Since(*s.Judging) > copying:
+			s.say("there is no draft, so nobody can judge it")
+			return "The judges could not get your draft. It may be too large. Compare your work with the task yourself.", "none", nil
+		case !slices.Contains(st.Copied, "draft"):
+			_, err = s.ctl(ctx, "draft")
+		}
+		return "", "", err
+	}
+	draft, err := os.Stat(s.path("draft.tar.gz"))
+	if err != nil {
+		return "", "", err
+	}
+	limit := draft.ModTime().Add(round.Judging)
 	i, err := os.Stat(s.path("feedback.md"))
-	if err != nil || s.Sent == nil {
-		return err == nil
+	switch {
+	case err == nil && !i.ModTime().After(limit):
+		b, err := os.ReadFile(s.path("feedback.md"))
+		if err != nil {
+			return "", "", err
+		}
+		return said(b), "sent", nil
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return "", "", err
+	case now.Before(limit):
+		return "", "", nil
 	}
-	// The file has the time of this computer, so the deadline must too.
-	return !i.ModTime().After(s.Sent.Add(st.Draft.Sub(*st.Started) + feedbackFor))
+	s.say("no feedback came within %s", round.Judging)
+	return "The judges sent no feedback in time. Compare your work with the task yourself.", "none", nil
+}
+
+func said(notes []byte) string {
+	return "The judges' feedback on your draft:\n\n" + strings.TrimSpace(string(notes))
 }
 
 // logs packs the harness's and T3 Code's own records, for the judges.
@@ -480,9 +676,7 @@ func (s *session) collect(ctx context.Context) (short bool, err error) {
 	if !slices.Contains(st.Copied, "entry") {
 		return false, fmt.Errorf("the entry could not be copied: %s", strings.Join(st.Errors, "; "))
 	}
-	if st.Started != nil && st.Ended != nil {
-		s.length = st.Ended.Sub(*st.Started)
-	}
+	s.clocked(st)
 	if err := whole.Write(s.path("state.json"), []byte(st.raw), 0o600); err != nil {
 		return false, err
 	}
@@ -499,11 +693,8 @@ func (s *session) collect(ctx context.Context) (short bool, err error) {
 	for _, e := range st.Errors {
 		s.Notes = append(s.Notes, "box: "+e)
 	}
-	if st.Draft != nil && time.Now().After(*st.Draft) && !s.have("draft.tar.gz") {
+	if !s.have("draft.tar.gz") {
 		s.Notes = append(s.Notes, "there is no draft")
-	}
-	if l := late(st); l != "" {
-		s.Notes = append(s.Notes, "the draft is late"+l)
 	}
 	if n := gaps(s.path("resources.jsonl"), st.Started, st.Ended); n != "" {
 		s.Notes = append(s.Notes, n)
@@ -602,20 +793,6 @@ func (s *session) count() error {
 	return whole.Write(s.path("metered.json"), append(b, '\n'), 0o600)
 }
 
-// worked is the time from the prompt to the last answer of a model, by this
-// computer's clock. A lead that was cut off while something was still running
-// had worked until then.
-func (s *session) worked() string {
-	if s.Idle == nil && s.length > 0 {
-		return s.length.Round(time.Second).String()
-	}
-	last := s.gate.lastAnswer()
-	if s.Sent == nil || last.Before(*s.Sent) {
-		return ""
-	}
-	return min(last.Sub(*s.Sent), time.Duration(s.l.Hours)*time.Hour).Round(time.Second).String()
-}
-
 // close saves the session, removes its sandbox and writes the last record. If
 // saving fails, the sandbox stays and the next launcher tries again.
 func (s *session) close(ctx context.Context, why string) error {
@@ -644,7 +821,7 @@ func (s *session) close(ctx context.Context, why string) error {
 		s.save()
 		return fmt.Errorf("%s stays because it could not be saved. Run the same command to try again: %w", s.name(), err)
 	}
-	s.Status, s.Worked = "done", s.worked()
+	s.Status = "done"
 	for _, n := range s.Notes {
 		s.say("note: %s", n)
 	}

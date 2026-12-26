@@ -1,0 +1,60 @@
+# Start here
+
+You lead this project. Build [the {{task}} task](tasks/{{task}}/README.md) in
+**{{language}}**, in this folder. You have 4 hours of working time, and nobody can answer
+questions, so decide for yourself and write down what you assumed.
+
+**Keep in mind what it is for.** The task begins with that. You own the result, so
+when something is not spelled out, choose what serves that person. It has to work.
+Everything else comes after.
+
+1. Read the task and [RULES.md](RULES.md). They say what is judged.
+2. Look through the care package: [tools](care/tools.md),
+   [planning](care/planning.md), [subagents](care/subagents.md) and the guides
+   in [skills/](skills/README.md). It is there to help. None of it is an order.
+3. Do your own research and make a plan before you write much code. The first 30
+   minutes are for that.
+4. Build something small that works from end to end, then improve it.
+
+`AGENTS.md` is empty on purpose. It is yours: put in what you or your subagents
+should know in every session.
+
+## What you may do
+
+- Work alone or with your own subagents.
+- Use the `browser` and `docs` MCP servers, which every contestant has.
+- Search the web, read public code and documentation, and use libraries.
+- Install what your language's package manager offers.
+- Use JavaScript or TypeScript for a graphical front end and for serving it,
+  whatever your language is.{{templates}}
+
+## What you may not do
+
+- Write the core in another language. The task says what counts as the core.
+- Use private repositories, other sessions or earlier results.
+- Publish anything, or contact people or private services.
+- Get around the clock, the limits or the network rules.
+- Change RULES.md or tasks/.
+
+## What to know
+
+- You get five turns, each with its own message: plan now, build at 0:30, debug
+  and fix at 2:30, build again with the judges' feedback, and a last debug and
+  fix. Debugging is stopped after 90 minutes each time.
+- The 4 hours are a budget of work. The time between two turns is free, so ending
+  a turn early leaves more for a later one. **Save some for the last two turns:**
+  they come after the judges, and they only have what is left.
+- You may run over into the next turn, which then comes when you stop.
+- Whatever still runs when you end a turn is frozen until the next one. Wait for
+  your subagents and tests first.
+- You need not use it all. Finishing early earns credit if the result works.
+- The time and what is left of your budget appear on every turn.
+- When the third turn ends, your draft is copied, and judges try it.
+- When the budget is used up, everything stops. What is in this folder then is
+  your entry. Commit as you go, and write your report before that.
+- Write a `./run` script that starts your program with
+  `/opt/ahbs/clock app -- COMMAND`, which measures its memory and CPU.
+- Your limits are {{cpus}} cores, {{memory}} GB of memory{{gpu}} and 64 GB of
+  disk, shared by everything you start. You are not root.
+
+End with a short report: what works, how you checked it, and what is missing.

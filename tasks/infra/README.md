@@ -1,88 +1,151 @@
-# Infrastructure challenge: keep four machines in step
+# Infrastructure challenge: agent sessions that survive their machine
 
-Build a service that keeps an agent and development environment the same on
-four Linux machines, each running a different distribution. Any of them may be
-off, cut off or crash at any moment. No change may be lost.
+Build a command-line tool that keeps AI agent sessions going across several
+computers. When a computer dies, its sessions go on somewhere else, subagents
+included, without losing work and without doing anything twice. Whatever a
+session needs is already there: instructions, skills, hooks, settings, tools and
+history.
 
-## Who it is for
+## What this is for
 
-A developer who works with coding agents on several machines. They add a skill
-on one, fix a hook on another, install a tool on a third and leave a project
-half-edited on the fourth. They want to sit down at any machine and find the
-same environment, and to understand at once why something is not in sync.
+One developer runs many agents, in several apps, on a desktop, a laptop, a shared
+PC and a few servers. Today each session lives where it was started. A restart or
+a closed laptop stops it, its subagents' results are gone, and on the next
+computer the same agent finds other instructions and skills.
 
-## The four machines
+The developer wants to stop thinking about which computer an agent is on. Keep
+that in mind when this page leaves a choice to you:
+
+1. Work is never lost and never done twice.
+2. It looks after itself. The developer hears from it only when a person has to
+   decide.
+3. It is easy to add a computer, take one away and see what is going on.
+
+A tool that does this for real beats one that has more features.
+
+## The machines
 
 | Machine | Distribution | What makes it different |
 |---|---|---|
-| `centos` | CentOS Stream | dnf, systemd, SELinux |
-| `alpine` | Alpine | apk, OpenRC, musl and BusyBox |
-| `ubuntu` | Ubuntu LTS | apt, systemd |
-| `arch` | Arch | pacman, systemd, rolling versions |
+| `centos` | CentOS Stream | systemd, SELinux switched on |
+| `alpine` | Alpine | OpenRC, musl and BusyBox |
+| `ubuntu` | Ubuntu LTS | systemd, a minimal system |
+| `arch` | Arch | systemd, the newest of everything |
 
-They are micro VMs inside your sandbox. The supplied `lab` command starts and
-stops them, runs commands in them, cuts and restores network links between any
-of them, moves their clocks and kills them without warning. Each has a mirror
-of a small package set. Hidden checks use the same command.
+They are micro VMs inside your sandbox, without internet. The [`lab`](LAB.md)
+command starts them, runs commands in them, cuts links, moves clocks and cuts the
+power. Hidden checks use the same command.
 
-## What to keep in sync
+Most sessions there are run by a [stand-in agent](STANDIN.md) that works through a
+script. It keeps a log, uses tools, starts subagents, calls hooks and can resume.
+`lab` writes down every step from outside, and `lab verify` says whether one was
+lost or ran twice.
 
-1. **Agent setup:** instruction files, skills, hooks and settings for Claude
-   Code, Codex and Antigravity. The sandbox has example data for all three.
-2. **Development environment:** a declared list of tools with versions, shell
-   setup and ordinary environment variables. The same declaration must work on
-   all four, although package names, init systems and C libraries differ.
-3. **Working files:** chosen project folders, including uncommitted changes,
-   deletions, renames, symlinks and file modes.
+## Core
 
-Some settings belong to one machine only. Let the developer say which.
-Credentials must not leave a machine. Say how you recognise them and show what
-was held back, without printing the value.
+1. **A command-line tool.** Everything can be done by command, with `--json` for
+   scripts. A background service on each machine is fine. So is a graphical view
+   on top.
+2. **Sessions that move.** The tool starts sessions, watches them and keeps what
+   is needed to go on elsewhere: the log, the project with its uncommitted
+   changes, and the same for each subagent. If the machine is lost, the lead and
+   its unfinished subagents go on elsewhere. Finished subagents do not run again,
+   and the lead still gets their results.
+3. **The same surroundings everywhere.** Instruction files, skills, hooks,
+   settings and tools are kept in step. Tools are declared once with a version
+   and must work on all four machines, from the releases in `/srv/releases`. The
+   developer can say what belongs to one machine only.
+4. **Six apps:** T3 Code, Claude Code, Codex, Antigravity, Pi and OpenCode. For
+   each, the setup and the sessions with their subagents arrive where the app
+   looks for them on the other machine, so that it can resume there. Home folders
+   and project paths may differ between machines, and some apps keep their
+   sessions in a database that is open while you copy it. The real apps are in
+   your sandbox, with a stand-in for the model: see [APPS.md](APPS.md).
+5. **Seeing and steering.** One command shows every session, its subagents, where
+   it runs, what is copied where, and why anything waits. The developer can
+   start, stop and move a session.
+6. **Credentials stay where they are.** Say how you recognise them, and show what
+   was held back without printing the value.
+
+An app is added through an adapter: where its files are, what a complete copy
+is, how to start, stop and resume it. The stand-in agent is the first one.
 
 ## What reliable means here
 
-- **No leader.** Any two connected machines sync with each other. There is no
-  machine whose loss stops the others.
-- **No lost work.** If two machines change the same thing while apart, both
-  versions survive and the developer can see and settle the conflict.
-- **Deletes stay deleted** when a machine returns after a long absence.
-- **Crash safe.** After a kill or power cut in the middle of a write, every
-  file is either the old or the new version, and the service resumes itself.
-- **Wrong clocks** do not decide which change wins.
-- **Full disk, half-written file, changed file during copy:** report it, keep
-  going, recover without help.
-- **Agents are not disturbed.** A file an agent is reading never appears half
-  written, and a burst of edits does not flood the network.
+- **Nothing is lost.** A step that ended is never run again. So its result must
+  be on a second machine before the session goes on.
+- **Nothing runs twice.** A machine that is only cut off still runs. It must
+  stop its sessions before another one takes them over.
+- **It recovers by itself.** While three machines can talk, the sessions of the
+  fourth go on within a minute, and new ones can start.
+- **A split into two pairs** looks the same from both sides. Sessions may wait,
+  but must never run on both. They go on by themselves once the link is back. If
+  two machines are gone for good, the developer can say so with one command.
+- **No machine is special.** Any one can be the one that dies, also while it is
+  taking over from another.
+- **Old copies stay quiet.** A machine that returns after days does not start
+  what has moved on.
+- **Wrong clocks** decide nothing. They may be days apart and jump while a
+  session runs.
+- **Crashes at any moment** leave every file old or new, never half. A full disk
+  is reported and does not spread.
+
+## Extra credit
+
+Counted only when the core works, in this order:
+
+1. **Computers come and go.** One command adds one while sessions run, and it
+   gets everything it needs. One command takes one away after its sessions have
+   moved. `lab add` gives you an empty fifth machine to try this with.
+2. **A server that is always on.** The developer says which computers are
+   preferred and which only step in, for example a server that takes over while
+   the laptop is closed, and hands back afterwards.
+3. **Cloud accounts.** When too few computers are left, the tool rents one,
+   moves sessions there and gives it back. It never spends beyond a limit the
+   developer has set, and does nothing without one. The `cloud` command in the
+   machines stands in for a provider. An adapter for a real one, written from its
+   documentation, is a plus.
+4. **More:** further apps, macOS, a graphical view, a message to the developer
+   when a decision is needed.
 
 ## Deliver
 
-- `./build` and `./run` that work offline from a clean checkout, and one
-  command per machine to install and start the service at boot.
-- A command that shows each machine, what is in sync, what is not and why.
-- Tests that inject faults with `lab`, a short guide and a recorded demo of a
-  split into two pairs, edits on both sides and the recovery.
-- A report of what was measured, what was assumed and what is unverified.
+- `./build` and `./run` that work offline from a clean checkout. `./run` puts
+  the tool on the four machines and starts it. One command per machine installs
+  it, and it starts at boot.
+- Tests that break things with `lab`, and a recorded demo: sessions with
+  subagents on all four, one machine killed, a split into two pairs, the
+  recovery, and `lab verify` at the end.
+- A short guide, with the page that matters most: who may run a session, how the
+  others know, and why two can never do so at once.
+- A report of what was measured, what was assumed and what is unverified, with
+  one line per app: what is copied, what is not, and how you checked it.
 
 ## Rules
 
 - The core is written in your assigned language: Go, Python or Rust. Shell is
-  fine for installers. The assigned language must be the largest share of the
-  code.
-- Libraries are fine. Do not wrap an existing sync product, such as Syncthing,
-  Unison, rsync or Git, as the engine.
-- Your sandbox has 8 cores, 8 GB of memory and 64 GB of disk, shared by you,
-  your helpers, your builds and all four machines.
+  fine for installers, JavaScript or TypeScript for a graphical view. The
+  assigned language must be the largest share of the code.
+- Libraries are fine. Do not wrap a finished cluster, sync or storage product as
+  the engine, such as etcd, Consul, Kubernetes, Syncthing, rsync or Git.
+- Do not change the stand-in agent or the lab.
+- Your sandbox has {{cpus}} cores, {{memory}} GB of memory and 64 GB of disk, shared
+  by you, your subagents, your builds and all the machines.
 - Public research is allowed. Private repositories are not.
 
 ## What the hidden checks measure
 
 | Check | Counted |
 |---|---|
-| Random edits on all four under cuts, kills and clock jumps, then healed | lost writes, returned deletes, machines that differ |
-| Kill at every stage of a large transfer | damaged files, time to resume |
-| A new tool declared on one machine | the version found on each of the four |
-| Credentials planted in synced folders | copies found elsewhere |
-| 10,000 small files and one 2 GB file | seconds until all four match, bytes sent |
-| One hour idle | memory and CPU of the service on each machine |
+| 40 sessions with subagents, while machines are killed, cut off and get wrong clocks | steps lost, steps run twice, sessions that never finish |
+| One machine killed in the middle of its work | seconds until each of its agents goes on |
+| Two pairs, edits and steps on both sides, then joined | anything that ran on both sides, seconds until all go on |
+| A machine that returns after others finished its sessions | what it starts again |
+| The project after each session | files that differ from an undisturbed run |
+| Setups and sessions of all six apps, on machines with other home folders | what is missing, wrong or damaged on the other machines |
+| Claude Code, Codex, Pi and OpenCode themselves, with a scripted model | whether a session and its subagents resume on another machine and finish |
+| A new skill, instruction or tool on one machine | seconds until a session on each of the others uses it, versions found |
+| Credentials planted in the agents' folders | copies found elsewhere |
+| One hour with ten waiting sessions | memory, CPU and network of the tool on each machine |
 
-One lost write fails the first check, however fast the service is.
+One step that runs twice fails the first check, however fast the tool is.

@@ -158,6 +158,44 @@ for s in "$@"; do mkdir "$d/$s" || exit 1; done`, append([]string{h.place(name),
 	return err
 }
 
+// placeOwner says whether a place exists and whose it is. Mounting it to find
+// out would create it.
+func (h host) placeOwner(ctx context.Context, name string) (there bool, owner string, err error) {
+	p := h.place(name)
+	if h.Disk != "" {
+		out, err := h.sh(ctx, `[ -e "$1" ] || exit 0; echo there; cat "$1/owner" 2>/dev/null; true`, p)
+		found, owner, _ := strings.Cut(out, "\n")
+		return found != "", mark(owner), err
+	}
+	out, err := output(h.command(ctx, h.engine(), "volume", "ls", "-q"))
+	if err != nil || !row(out, p) {
+		return false, "", err
+	}
+	owner, err = output(h.command(ctx, h.engine(), "volume", "inspect", "--format", `{{index .Labels "ahbs.owner"}}`, p))
+	return true, mark(owner), err
+}
+
+// ownPlace makes sure of a place that stays, such as a base disk. One that is
+// there already must be this launcher's.
+func (h host) ownPlace(ctx context.Context, name string) error {
+	there, owner, err := h.placeOwner(ctx, name)
+	switch {
+	case err != nil:
+		return err
+	case !there:
+		if err := h.makePlace(ctx, name); err != nil {
+			return err
+		}
+		if _, owner, err = h.placeOwner(ctx, name); err != nil || owner == h.l.owner {
+			return err // two may have made the same volume at once
+		}
+		fallthrough
+	case owner != h.l.owner:
+		return fmt.Errorf("%s has a place %s that this launcher did not make", h.Name, h.place(name))
+	}
+	return nil
+}
+
 // dropPlace deletes a session's folder. Its files belong to users that exist
 // only inside the containers.
 func (h host) dropPlace(ctx context.Context, name, tag string) error {
@@ -180,8 +218,9 @@ func (h host) hasImage(ctx context.Context, tag string) bool {
 	case h.colima():
 		return ok("sh", "-c", "test -f "+macImages+"/"+tag+".tar")
 	case h.vm():
-		return ok(h.engine(), "image", "inspect", repo+"vmhost:"+tag) &&
-			ok(h.engine(), "run", "--rm", "--network", "none", "-v", h.place("ahbs-base-"+tag)+":/base:ro", "--entrypoint", "test", repo+"vmhost:"+tag, "-f", "/base/root.qcow2")
+		there, _, err := h.placeOwner(ctx, h.l.named("base-"+tag))
+		return err == nil && there && ok(h.engine(), "image", "inspect", repo+"vmhost:"+tag) &&
+			ok(h.engine(), "run", "--rm", "--network", "none", "-v", h.place(h.l.named("base-"+tag))+":/base:ro", "--entrypoint", "test", repo+"vmhost:"+tag, "-f", "/base/root.qcow2")
 	case h.Sandbox == "pod":
 		out, err := output(h.command(ctx, "k3s", "ctr", "images", "ls", "-q", "name=="+repo+"sandbox:"+tag))
 		return err == nil && out != ""
@@ -224,10 +263,8 @@ func (h host) putImage(ctx context.Context, tag string) error {
 	if !h.vm() {
 		return nil
 	}
-	if h.Disk != "" {
-		if _, err := output(h.command(ctx, "mkdir", "-p", h.place("ahbs-base-"+tag))); err != nil {
-			return err
-		}
+	if err := h.ownPlace(ctx, h.l.named("base-"+tag)); err != nil {
+		return err
 	}
 	id, err := output(h.command(ctx, h.engine(), "create", "--entrypoint", "true", repo+"vm:"+tag))
 	if err != nil {
@@ -235,18 +272,24 @@ func (h host) putImage(ctx context.Context, tag string) error {
 	}
 	defer h.command(ctx, h.engine(), "rm", id).Run()
 	return send(h.command(ctx, h.engine(), "export", id), h.command(ctx, h.engine(), "run", "--rm", "-i", "--network", "none",
-		"-v", h.place("ahbs-base-"+tag)+":/base", "--entrypoint", "vm-disk", repo+"vmhost:"+tag, strconv.Itoa(h.l.DiskGiB)+"G"))
+		"-v", h.place(h.l.named("base-"+tag))+":/base", "--entrypoint", "vm-disk", repo+"vmhost:"+tag, strconv.Itoa(h.l.DiskGiB)+"G"))
 }
 
 // colimaStart makes a new VM and leaves the Mac's current Docker context
 // alone.
-func (h host) colimaStart(ctx context.Context, profile string) error {
+func (h host) colimaStart(ctx context.Context, profile string, l round.Limits, graphics bool) error {
 	p := h.colimaPart(profile)
 	if err := free(ctx, h.Name, []part{p}); err != nil {
 		return err
 	}
-	_, err := output(h.command(ctx, "colima", "start", profile, "--activate=false", "--runtime", "docker", "--vm-type", "vz", "--mount", "none",
-		"--cpu", strconv.Itoa(h.l.CPUs), "--memory", strconv.Itoa(h.l.MemoryGiB), "--disk", strconv.Itoa(h.l.DiskGiB)))
+	argv := []string{"colima", "start", profile, "--activate=false", "--runtime", "docker", "--mount", "none",
+		"--cpu", strconv.Itoa(l.CPUs), "--memory", strconv.Itoa(l.MemoryGiB), "--disk", strconv.Itoa(l.DiskGiB)}
+	if graphics { // only this kind of VM gets the card, and it knows no other type of mount
+		argv = append(argv, "--vm-type", "krunkit", "--mount-type", "sshfs")
+	} else {
+		argv = append(argv, "--vm-type", "vz")
+	}
+	_, err := output(h.command(ctx, argv...))
 	if err == nil {
 		_, err = h.sh(ctx, `echo "$2" > "$HOME/.colima/_lima/colima-$1/ahbs-owner"`, profile, h.l.owner)
 	}
@@ -262,7 +305,7 @@ func (h host) putMacImage(ctx context.Context, tag, arch string) error {
 	if err := h.drop(ctx, builder); err != nil { // left by a build that was cut off
 		return err
 	}
-	if err := h.colimaStart(ctx, profile); err != nil {
+	if err := h.colimaStart(ctx, profile, h.l.For(round.Program{}, h.Node), false); err != nil {
 		return err
 	}
 	defer func() { h.drop(context.WithoutCancel(ctx), builder) }()
@@ -278,6 +321,8 @@ func (h host) putMacImage(ctx context.Context, tag, arch string) error {
 type sandbox struct {
 	host
 	id, tag string
+	limits  round.Limits
+	lab     string // the tag of the lab's machines, for sessions that need them
 }
 
 func (s sandbox) name() string { return s.l.named(s.id) }
@@ -324,7 +369,7 @@ func (s sandbox) create(ctx context.Context) error {
 	if err := free(ctx, s.Name, s.parts()); err != nil {
 		return err
 	}
-	r, me := s.l.Round, s.l.owner
+	r, me := s.limits, s.l.owner
 	var err error
 	run := []string{"run", "-d", "--name", s.name(), "--label", "ahbs=" + s.id, "--label", "ahbs.owner=" + me, "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
 	switch {
@@ -338,13 +383,17 @@ func (s sandbox) create(ctx context.Context) error {
 			return err
 		}
 		run = append(run, "--device", "/dev/kvm", "-e", "CPUS="+strconv.Itoa(r.CPUs), "-e", "MEMORY_MIB="+strconv.Itoa(r.MemoryGiB*1024),
-			"-v", s.place("ahbs-base-"+s.tag)+":/base:ro", "-v", s.place(s.name())+":/session", repo+"vmhost:"+s.tag)
+			"-v", s.place(s.l.named("base-"+s.tag))+":/base:ro", "-v", s.place(s.name())+":/session")
+		if s.lab != "" {
+			run = append(run, "-v", s.place(s.l.named("lab-"+s.lab))+":/lab:ro")
+		}
+		run = append(run, repo+"vmhost:"+s.tag)
 		_, err = output(s.command(ctx, s.docker(run...)...))
 		return err
 	}
 	memory := r.MemoryGiB * 1024
 	if s.colima() {
-		if err := s.colimaStart(ctx, s.name()); err != nil {
+		if err := s.colimaStart(ctx, s.name(), s.limits, s.GPU == "shared"); err != nil {
 			return err
 		}
 		if _, err := output(s.command(ctx, "sh", "-c", "docker --context colima-"+s.name()+" load -i "+macImages+"/"+s.tag+".tar")); err != nil {
@@ -363,9 +412,66 @@ func (s sandbox) create(ctx context.Context) error {
 		run = append(run, "--cap-add", c)
 	}
 	mem := strconv.Itoa(memory) + "m"
+	if s.GPU == "shared" {
+		run = append(run, "--device", "/dev/dri")
+	}
+	if r.GPUGiB > 0 {
+		switch s.GPU {
+		case "amd":
+			run = append(run, "--device", "/dev/dri")
+		case "nvidia":
+			more, err := s.nvidia(ctx)
+			if err != nil {
+				return err
+			}
+			run = append(run, more...)
+		}
+	}
 	run = append(run, "--cpus", strconv.Itoa(r.CPUs), "--memory", mem, "--memory-swap", mem, "--pids-limit", "8192", "--shm-size", "1g", "-e", "AHBS_WEB=pipe", repo+"sandbox:"+s.tag)
-	_, err = output(s.command(ctx, s.docker(run...)...))
+	if _, err = output(s.command(ctx, s.docker(run...)...)); err == nil && r.GPUGiB > 0 && s.GPU == "amd" {
+		err = s.capGraphics(ctx)
+	}
 	return err
+}
+
+// nvidia hands the driver's own files to a container. NVIDIA's toolkit does the
+// same, but needs root on the node.
+func (s sandbox) nvidia(ctx context.Context) (args []string, err error) {
+	const script = `v=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1) && [ -n "$v" ] || exit 1
+for f in /usr/lib/x86_64-linux-gnu/lib*nvidia*.so.$v /usr/share/vulkan/icd.d/nvidia_icd.json /usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+  /dev/nvidia[0-9]* /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm /dev/dri/renderD*; do [ -e "$f" ] && echo "$f"; done; true`
+	out, err := output(s.command(ctx, "sh", "-c", script))
+	if err != nil {
+		return nil, fmt.Errorf("the NVIDIA driver on %s: %w", s.Node.Name, err)
+	}
+	for f := range strings.SplitSeq(out, "\n") {
+		if strings.HasPrefix(f, "/dev/") {
+			args = append(args, "--device", f)
+		} else {
+			args = append(args, "-v", f+":"+f+":ro")
+		}
+	}
+	return args, nil
+}
+
+// capGraphics limits a container's graphics memory. Docker has no option for
+// it, but the kernel has a limit in the container's cgroup, which only root on
+// the node can set. What does not fit goes to the main memory. The driver of
+// NVIDIA does not take part, so there the limit is only a rule.
+func (s sandbox) capGraphics(ctx context.Context) error {
+	id, err := output(s.command(ctx, s.docker("container", "inspect", "--format", "{{.Id}}", s.name())...))
+	if err != nil {
+		return err
+	}
+	const script = `set -e
+g=$(find /cg -maxdepth 6 -type d -name "*$1*" | head -1)
+grep '/vram' /cg/dmem.capacity | while read -r card size; do echo "$card $2"; done > "$g/dmem.max"
+grep -q " $2" "$g/dmem.max"`
+	if _, err = output(s.command(ctx, s.docker("run", "--rm", "--privileged", "--cgroupns", "host", "--network", "none", "-v", "/sys/fs/cgroup:/cg",
+		"--entrypoint", "sh", repo+"sandbox:"+s.tag, "-c", script, "cap", id, strconv.Itoa(s.limits.GPUGiB<<30))...)); err != nil {
+		return fmt.Errorf("limit the graphics memory: %w", err)
+	}
+	return nil
 }
 
 // pod is the manifest for a cluster. The namespace, its limits and its
@@ -383,12 +489,12 @@ func (s sandbox) pod(owner string) []byte {
 		"spec": m{
 			"nodeSelector": m{"kubernetes.io/hostname": node}, "tolerations": []m{{"operator": "Exists", "effect": "NoSchedule"}},
 			"priorityClassName": "ahbs-run", "restartPolicy": "Never", "automountServiceAccountToken": false, "enableServiceLinks": false,
-			"activeDeadlineSeconds": (s.l.Hours + 1) * 3600, "terminationGracePeriodSeconds": 10,
+			"activeDeadlineSeconds": 24 * 3600, "terminationGracePeriodSeconds": 10,
 			"containers": []m{{
 				"name": "sandbox", "image": repo + "sandbox:" + s.tag, "imagePullPolicy": "Never",
 				"resources": m{
-					"requests": m{"cpu": "1", "memory": "5Gi"},
-					"limits":   m{"cpu": strconv.Itoa(s.l.CPUs), "memory": gib(s.l.MemoryGiB), "ephemeral-storage": gib(s.l.DiskGiB)}},
+					"requests": m{"cpu": "1", "memory": gib(min(5, s.limits.MemoryGiB))},
+					"limits":   m{"cpu": strconv.Itoa(s.limits.CPUs), "memory": gib(s.limits.MemoryGiB), "ephemeral-storage": gib(s.limits.DiskGiB)}},
 				"securityContext": m{"allowPrivilegeEscalation": false, "capabilities": m{"drop": []string{"ALL"}, "add": strings.Split(caps, ",")}},
 				"env":             []m{{"name": "AHBS_WEB", "value": "pipe"}},
 				"volumeMounts":    []m{{"name": "shm", "mountPath": "/dev/shm"}},
@@ -419,11 +525,14 @@ func (s sandbox) ready(ctx context.Context) error {
 
 // boxState mirrors what box prints.
 type boxState struct {
-	T3, Stopped, Linked                 bool
-	Started, Draft, DraftOf, End, Ended *time.Time
-	Copied, Errors                      []string
-	T3Exits                             int
-	raw                                 string
+	T3, Stopped, Linked, Halted, NoDraft bool
+	Held, Broken                         bool
+	Started, Work, Paused, Ended         *time.Time
+	Used                                 time.Duration
+	Copied, Errors                       []string
+	T3Exits                              int
+	round.Now
+	raw string
 }
 
 func (s sandbox) ctl(ctx context.Context, path string) (st boxState, err error) {

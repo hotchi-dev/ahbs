@@ -8,7 +8,7 @@
 //	box pipe              connect the launcher to it over stdin and stdout
 //	box dial PORT         connect stdin and stdout to a local port
 //	box as CMD ARGS       run a system command with the agent's rights
-//	box ctl PATH          ask the main process: status, t3, start, finish
+//	box ctl PATH          ask the main process: status, t3, start, pause, turn, draft, finish
 //	box versions          print the version of every tool
 package main
 
@@ -55,11 +55,12 @@ func env(k, d string) string {
 
 // The BOX variables exist for the tests. The image sets none of them.
 var (
-	runDir = env("BOX_RUN", "/run/ahbs")          // sockets, root only
-	varDir = env("BOX_VAR", "/var/ahbs")          // trace and snapshots, root only
-	home   = env("BOX_HOME", "/home/agent")       // the agent's
-	work   = env("BOX_WORK", "/work/project")     // the entry
-	cgroup = env("AHBS_CGROUP", "/sys/fs/cgroup") // the whole sandbox
+	runDir = env("BOX_RUN", "/run/ahbs")            // sockets, root only
+	varDir = env("BOX_VAR", "/var/ahbs")            // trace and snapshots, root only
+	home   = env("BOX_HOME", "/home/agent")         // the agent's
+	work   = env("BOX_WORK", "/work/project")       // the entry
+	cgroup = env("AHBS_CGROUP", "/sys/fs/cgroup")   // the whole sandbox
+	turns  = env("BOX_TURN", "/opt/ahbs/turn.json") // for the clock, which may only read it
 )
 
 const (

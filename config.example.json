@@ -1,10 +1,10 @@
 {
   "nodes": [
     {"name": "workstation", "sandbox": "vm", "at_once": 6, "keep_gib": 8, "sets": ["infra/1", "infra/2", "infra/3"]},
-    {"name": "server", "ssh": "server", "sandbox": "pod", "kubectl": ["ssh", "server", "kubectl"], "at_once": 8, "keep_gib": 12, "sets": ["route/1", "route/2"]},
-    {"name": "mini-pc", "ssh": "mini-pc", "disk": "/mnt/ssd", "sandbox": "container", "engine": "podman", "at_once": 3, "keep_gib": 4, "sets": ["route/3/python", "route/3/typescript"]},
-    {"name": "laptop", "ssh": "laptop", "sandbox": "container", "at_once": 1, "keep_gib": 6, "sets": ["route/3/rust"]},
-    {"name": "spare", "ssh": "spare", "sandbox": "container", "at_once": 1, "keep_gib": 4, "sets": []}
+    {"name": "workstation-gpu", "sandbox": "container", "gpu": "amd", "gpu_total_gib": 12, "at_once": 4, "sets": ["route/1", "route/2", "route/3/python"]},
+    {"name": "mini-pc", "ssh": "mini-pc", "disk": "/mnt/ssd", "sandbox": "container", "engine": "podman", "gpu": "nvidia", "gpu_total_gib": 6, "at_once": 1, "keep_gib": 4, "sets": ["route/3/typescript"]},
+    {"name": "laptop", "ssh": "laptop", "sandbox": "container", "gpu": "shared", "gpu_total_gib": 3, "limits": {"cpus": 8, "memory_gib": 8}, "at_once": 1, "keep_gib": 6, "sets": ["route/3/rust"]},
+    {"name": "server", "ssh": "server", "sandbox": "pod", "kubectl": ["ssh", "server", "kubectl"], "at_once": 1, "keep_gib": 12, "sets": []}
   ],
   "models": {"url": "https://models.example.com", "key_file": "~/.config/ahbs/models.key"},
   "deny_hosts": ["internal.example.com"],

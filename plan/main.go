@@ -26,10 +26,25 @@ import (
 	"github.com/hotchi-dev/ahbs/internal/round"
 )
 
+// together lists the nodes of the config that are the same computer: it can be
+// there more than once, with different sets and limits.
+func together(r round.Round, m round.Node) (out []round.Node) {
+	for _, n := range r.Nodes {
+		if n.SSH == m.SSH {
+			out = append(out, n)
+		}
+	}
+	return
+}
+
 // share is the part of the core cap a session still gets when every session on
 // the node is busy. Weight speeds by it before comparing nodes.
 func share(r round.Round, m round.Node, cores int) float64 {
-	return min(1, float64(cores)/float64(m.AtOnce)/float64(r.CPUs))
+	want := 0
+	for _, n := range together(r, m) {
+		want += n.AtOnce * r.Most(n).CPUs
+	}
+	return min(1, float64(cores)/float64(max(want, 1)))
 }
 
 func main() {
@@ -41,13 +56,14 @@ func main() {
 	switch flag.Arg(0) {
 	case "":
 		w := csv.NewWriter(os.Stdout)
-		w.Write([]string{"slot", "machine", "sandbox", "wave", "project", "language", "repeat", "model", "provider", "option", "effort", "cpus", "memory_gib", "disk_gib"})
+		w.Write([]string{"slot", "machine", "sandbox", "wave", "project", "language", "repeat", "model", "provider", "option", "effort", "cpus", "memory_gib", "disk_gib", "gpu_gib"})
 		for _, s := range r.Slots {
-			w.Write([]string{s.ID, s.On.Name, s.On.Sandbox, strconv.Itoa(s.Wave), s.Program.ID, s.Language, strconv.Itoa(s.Repeat), s.Model.ID, s.Model.Provider, s.Model.Option, s.Model.Effort, strconv.Itoa(r.CPUs), strconv.Itoa(r.MemoryGiB), strconv.Itoa(r.DiskGiB)})
+			l := r.For(s.Program, s.On)
+			w.Write([]string{s.ID, s.On.Name, s.On.Sandbox, strconv.Itoa(s.Wave), s.Program.ID, s.Language, strconv.Itoa(s.Repeat), s.Model.ID, s.Model.Provider, s.Model.Option, s.Model.Effort, strconv.Itoa(l.CPUs), strconv.Itoa(l.MemoryGiB), strconv.Itoa(l.DiskGiB), strconv.Itoa(l.GPUGiB)})
 		}
 		w.Flush()
-		wall := time.Duration(r.Waves()) * (time.Duration(r.Hours)*time.Hour + time.Duration(r.Changeover)*time.Minute)
-		fmt.Fprintf(os.Stderr, "%d runs, %d agent-hours at most, about %.0f hours start to finish if every run uses its full time\n", len(r.Slots), len(r.Slots)*r.Hours, wall.Hours())
+		wall := time.Duration(r.Waves()) * (round.Budget + round.Judging + time.Duration(r.Changeover)*time.Minute)
+		fmt.Fprintf(os.Stderr, "%d runs, %d agent-hours at most, about %.0f hours start to finish if every lead uses its whole budget and the judges all their time\n", len(r.Slots), len(r.Slots)*r.Hours, wall.Hours())
 	case "check":
 		if !check(r) {
 			os.Exit(1)
@@ -96,20 +112,29 @@ const (
 	containerGiB = 5
 )
 
-// short says what a node lacks for its share, or "" when it fits.
+// short says what a computer lacks for everything planned on it, or "" when it
+// all fits.
 func short(r round.Round, m round.Node, f free) string {
-	each := min(containerGiB, r.MemoryGiB)
-	var out []string
-	if m.Sandbox == "vm" {
-		each = r.MemoryGiB
-		if !f.VMs {
-			out = append(out, "virtualization")
+	memory, disk, vm := 0, keepDisk, false
+	for _, n := range together(r, m) {
+		l := r.Most(n)
+		each := l.MemoryGiB
+		if n.Sandbox == "vm" {
+			vm = true
+		} else {
+			each = min(containerGiB, each)
 		}
+		memory += n.AtOnce*each + n.KeepGiB
+		disk += n.AtOnce * l.DiskGiB
 	}
-	if need := float64(m.AtOnce*each + m.KeepGiB); f.Mem < need {
+	var out []string
+	if vm && !f.VMs {
+		out = append(out, "virtualization")
+	}
+	if need := float64(memory); f.Mem < need {
 		out = append(out, fmt.Sprintf("%.0f GiB more memory", need-f.Mem))
 	}
-	if need := float64(m.AtOnce*r.DiskGiB + keepDisk); f.HDD < need {
+	if need := float64(disk); f.HDD < need {
 		out = append(out, fmt.Sprintf("%.0f GiB more disk", need-f.HDD))
 	}
 	return strings.Join(out, ", ")

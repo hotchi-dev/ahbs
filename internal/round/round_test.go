@@ -27,7 +27,7 @@ func example(t *testing.T) Round {
 
 // Any number of nodes works, as long as each set has exactly one.
 func TestOneNode(t *testing.T) {
-	r, err := Load([]byte(file(t, "round.json")), []byte(`{"nodes":[{"name":"only","sandbox":"vm","at_once":3,"sets":["route/1","route/2","route/3","infra/1","infra/2","infra/3"]}]}`))
+	r, err := Load([]byte(file(t, "round.json")), []byte(`{"nodes":[{"name":"only","sandbox":"vm","gpu":"amd","gpu_total_gib":9,"at_once":3,"sets":["route/1","route/2","route/3","infra/1","infra/2","infra/3"]}]}`))
 	if err != nil || len(r.Slots) != 72 || r.Waves() != 24 {
 		t.Errorf("%v: %d runs in %d waves", err, len(r.Slots), r.Waves())
 	}
@@ -37,7 +37,7 @@ func TestOneNode(t *testing.T) {
 // every set on one node.
 func TestExample(t *testing.T) {
 	r := example(t)
-	if len(r.Slots) != 72 || r.Waves() != 6 {
+	if len(r.Slots) != 72 || r.Waves() != 7 {
 		t.Fatalf("%d runs, %d waves", len(r.Slots), r.Waves())
 	}
 	runs, where, busy := map[string]int{}, map[string]map[string]int{}, map[string]int{}
@@ -70,26 +70,30 @@ func TestExample(t *testing.T) {
 		}
 	}
 	for _, m := range r.Models { // providers limit parallel use
-		if n := busy["first "+m.Short]; n < 3 || n > 6 {
-			t.Errorf("the first wave has %d %s runs of 18", n, m.Short)
+		if n := busy["first "+m.Short]; n < 2 || n > 5 {
+			t.Errorf("the first wave has %d %s runs of 12", n, m.Short)
 		}
 	}
 }
 
 func TestBadPlansAreRefused(t *testing.T) {
 	for change, want := range map[string]string{
-		`"route/2"|"route/1"`:                "planned twice",
-		`"route/2"|"web/2"`:                  "unknown set",
-		`"route/2"|"route/4"`:                "unknown set",
-		`"route/3/rust"|"route/3/go"`:        "not built in go",
-		`"route/2"|"infra/3"`:                "needs micro VMs",
-		`"route/1", "route/2"|"route/1"`:     "no node builds route/2/typescript, route/2/rust, route/2/python",
-		`"at_once": 6|"at_once": 0`:          "at least 1",
-		`"sandbox": "pod"|"sandbox": "jail"`: "want vm, container or pod",
-		`"name": "laptop"|"name": "server"`:  "its own name",
-		`"keep_gib"|"keep_gb"`:               "unknown field",
-		`"kubectl"|"engine"`:                 "cannot unmarshal",
-		`"podman"|"runc"`:                    "want docker or podman",
+		`"route/2"|"route/1"`:                           "planned twice",
+		`"route/2"|"web/2"`:                             "unknown set",
+		`"route/2"|"route/4"`:                           "unknown set",
+		`"route/3/rust"|"route/3/go"`:                   "not built in go",
+		`"route/2"|"infra/3"`:                           "needs micro VMs",
+		`"route/1", "route/2"|"route/1"`:                "no node builds route/2/typescript, route/2/rust, route/2/python",
+		`"at_once": 6|"at_once": 0`:                     "at least 1",
+		`"sandbox": "pod"|"sandbox": "jail"`:            "want vm, container or pod",
+		`"name": "laptop"|"name": "server"`:             "its own name",
+		`"keep_gib"|"keep_gb"`:                          "unknown field",
+		`"kubectl"|"engine"`:                            "cannot unmarshal",
+		`"gpu": "nvidia"|"gpu": ""`:                     "needs a GPU",
+		`_gib": 6, "at_once": 1|_gib": 6, "at_once": 2`: "at_once must be 1",
+		`"gpu": "nvidia"|"gpu": "intel"`:                "want amd, nvidia or shared",
+		`_gib": 12, "at|_gib": 11, "at`:                 "4 sessions of route need 12 GiB of graphics memory, and gpu_total_gib is 11",
+		`"podman"|"runc"`:                               "want docker or podman",
 	} {
 		a, b, _ := strings.Cut(change, "|")
 		good := file(t, "config.example.json")
@@ -100,6 +104,25 @@ func TestBadPlansAreRefused(t *testing.T) {
 		if _, err := Load([]byte(file(t, "round.json")), []byte(bad)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", change, err)
 		}
+	}
+}
+
+// What a node says beats the program, and that beats the round.
+func TestLimits(t *testing.T) {
+	r := example(t)
+	want := map[string]Limits{
+		"infra workstation":     {7, 10, 64, 0},
+		"route workstation-gpu": {6, 6, 64, 3},
+		"route laptop":          {8, 8, 64, 0}, // graphics use the main memory
+	}
+	for _, s := range r.Slots {
+		k := s.Program.ID + " " + s.On.Name
+		if w, ok := want[k]; ok && r.For(s.Program, s.On) != w {
+			t.Errorf("%s: %+v, want %+v", k, r.For(s.Program, s.On), w)
+		}
+	}
+	if m := r.Most(r.Nodes[0]); m != want["infra workstation"] {
+		t.Errorf("the most a session of the workstation can use: %+v", m)
 	}
 }
 

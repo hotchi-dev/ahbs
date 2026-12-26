@@ -9,7 +9,6 @@
 //	clock status               print the full line an agent would see
 //	clock app -- CMD ARGS      run the built app and measure it (used by ./run)
 //	clock usage                print the run's tokens and cost as JSON
-//	clock told                 say whether the lead was told about the judges' feedback
 package main
 
 import (
@@ -20,11 +19,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // the sandbox image has no zone files
 
+	"github.com/hotchi-dev/ahbs/internal/round"
 	"github.com/hotchi-dev/ahbs/usage"
 )
 
@@ -33,7 +34,7 @@ func main() {
 		fail(errors.New("usage: clock start|hook|config|status|app|usage|told"))
 	}
 	home, _ := os.UserHomeDir()
-	c := clock{dir: env("AHBS_STATE", "/tmp/ahbs-clock"), cgroup: env("AHBS_CGROUP", "/sys/fs/cgroup"), home: env("AHBS_HOME", home), feedback: env("AHBS_FEEDBACK", "/opt/ahbs/feedback.md"), now: time.Now}
+	c := clock{dir: env("AHBS_STATE", "/tmp/ahbs-clock"), cgroup: env("AHBS_CGROUP", "/sys/fs/cgroup"), home: env("AHBS_HOME", home), turns: env("AHBS_TURN", "/opt/ahbs/turn.json"), now: time.Now}
 	arg := ""
 	if len(os.Args) > 2 {
 		arg = os.Args[2]
@@ -58,10 +59,6 @@ func main() {
 		s, err := c.state()
 		fail(err)
 		fmt.Println(c.line(&s, c.now(), true))
-	case "told":
-		s, err := c.state()
-		fail(err)
-		fmt.Println(map[bool]string{true: "yes", false: "no"}[s.Told])
 	case "app":
 		args := os.Args[2:]
 		if arg == "--" {
@@ -100,36 +97,39 @@ func env(k, d string) string {
 	return d
 }
 
-// Phase is one timed part of a run.
-type Phase struct {
-	Name string
-	For  time.Duration
-}
-
-// Schedule is the plan for one session. It adds up to the four hour cap.
-var Schedule = []Phase{
-	{"Planning", 30 * time.Minute},
-	{"Implementation", 90 * time.Minute},
-	{"First-draft testing", 30 * time.Minute},
-	{"Fixes", 90 * time.Minute},
-}
-
-func total() (d time.Duration) {
-	for _, p := range Schedule {
-		d += p.For
+// at returns the turn the lead has and what it has used of its budget. Until the
+// launcher says otherwise it is the first.
+func (c clock) at(s *state, now time.Time) (n round.Now, used time.Duration) {
+	n.Turn = 1
+	if b, err := os.ReadFile(c.turns); err == nil {
+		_ = json.Unmarshal(b, &n)
 	}
-	return
+	n.Turn = min(max(n.Turn, 1), len(round.Turns))
+	return n, now.Sub(s.Start) - n.Free
 }
 
-// phase returns the current phase, its index and what is left of it.
-func phase(gone time.Duration) (int, time.Duration) {
-	for i, p := range Schedule {
-		if gone < p.For {
-			return i, p.For - gone
+// turn says which turn it is and what comes next. over means that the lead has
+// to stop now, pressing that something waits for it.
+func (c clock) turn(s *state, now time.Time) (text string, over, pressing bool) {
+	n, _ := c.at(s, now)
+	t := round.Turns[n.Turn-1]
+	if n.Max > 0 {
+		if left := n.Max - now.Sub(n.Since); left > 0 {
+			return fmt.Sprintf("%s, %s left of this turn", t.Name, span(left)), false, false
 		}
-		gone -= p.For
+		return t.Name + ", this turn is over", true, true
 	}
-	return len(Schedule), 0
+	if n.Turn == len(round.Turns) {
+		return t.Name + ", the last turn", false, false
+	}
+	next := round.Turns[n.Turn]
+	switch wait := s.Start.Add(next.At).Sub(now); {
+	case next.At == 0:
+		return t.Name + ", one more turn follows", false, false
+	case wait > 0:
+		return fmt.Sprintf("%s, next turn in %s", t.Name, span(wait)), false, false
+	}
+	return t.Name + ", next turn is due when you stop", false, true
 }
 
 // fullEvery spaces out the long line. Everything a hook says stays in the
@@ -138,7 +138,7 @@ const fullEvery = 5 * time.Minute
 
 type clock struct {
 	dir, cgroup, home string
-	feedback          string // where the judges' notes on the draft appear
+	turns             string // where the sandbox keeps the lead's turn
 	now               func() time.Time
 }
 
@@ -149,8 +149,8 @@ type state struct {
 	Code    size      // codebase when the run started
 	Shown   time.Time // last line sent
 	Full    time.Time // last full line sent
-	Phase   int       // phase named in it
-	Told    bool      // the lead knows about the feedback
+	Turn    int       // the turn then
+	Pressed bool      // and whether the next was due
 	CPUAt   time.Time
 	CPUUsec uint64
 }
@@ -218,14 +218,27 @@ func (c clock) log(name, line string) {
 
 // event holds the fields the three harnesses send. Antigravity's are camel case.
 type event struct {
-	Name     string                 `json:"hook_event_name"`
-	NameAG   string                 `json:"hookEventName"`
-	Agent    string                 `json:"agent_id"`
-	Tool     string                 `json:"tool_name"`
-	Input    struct{ Model string } `json:"tool_input"`
-	Conv     string                 `json:"conversationId"`
-	RootConv string                 `json:"rootConversationId"`
+	Name   string                          `json:"hook_event_name"`
+	NameAG string                          `json:"hookEventName"`
+	Agent  string                          `json:"agent_id"`
+	Tool   string                          `json:"tool_name"`
+	Input  struct{ Model, Command string } `json:"tool_input"`
+	ToolAG struct {
+		Name string
+		Args struct {
+			Server string `json:"ServerName"`
+		}
+	} `json:"toolCall"`
+	Conv     string `json:"conversationId"`
+	RootConv string `json:"rootConversationId"`
 }
+
+// commits says whether a tool call only saves the work.
+func commits(e event) bool {
+	return committing.MatchString(e.Input.Command)
+}
+
+var committing = regexp.MustCompile(`^\s*git (add|commit)[^;|<>$` + "`" + `]*$`)
 
 // claudeHelpers are the models a Claude lead may pass to its Agent tool.
 var claudeHelpers = []string{"", "opus", "sonnet", "haiku"}
@@ -252,8 +265,15 @@ func (c clock) hook(harness string, in io.Reader, out io.Writer) error {
 
 	if name == "PreToolUse" {
 		why := ""
-		if now.Sub(s.Start) >= total() {
-			why = fmt.Sprintf("The %s run limit was reached at %s. No more tools are available. Give the final report from what is already done.", span(total()), stamp(s.Start.Add(total())))
+		if _, used := c.at(&s, now); used >= round.Budget {
+			why = fmt.Sprintf("The budget of %s was used up at %s. No more tools are available. Give the final report from what is already done.", span(round.Budget), stamp(now.Add(round.Budget-used)))
+		} else if _, over, _ := c.turn(&s, now); over {
+			why = "The time for this turn is over. Commit is the only thing that still works. End the turn now with a short report. What you have not used of your budget is there for the next turn."
+			if commits(e) {
+				why = ""
+			}
+		} else if strings.Contains(e.Tool+e.ToolAG.Name, "t3-code") || e.ToolAG.Args.Server == "t3-code" {
+			why = "The tools of T3 Code itself are not part of this event. Use your own subagents and the browser and docs servers."
 		} else if harness == "claude" && (e.Tool == "Agent" || e.Tool == "Task") && !slices.ContainsFunc(claudeHelpers, func(m string) bool {
 			return m == e.Input.Model || m != "" && strings.HasPrefix(e.Input.Model, "claude-"+m)
 		}) {
@@ -276,15 +296,10 @@ func (c clock) hook(harness string, in io.Reader, out io.Writer) error {
 		return nil
 	}
 	// Helpers get the short line; the full one is about the lead's budget.
-	i, _ := phase(now.Sub(s.Start))
-	full := e.Agent == "" && (now.Sub(s.Full) >= fullEvery || i != s.Phase)
+	n, _ := c.at(&s, now)
+	_, _, pressing := c.turn(&s, now)
+	full := e.Agent == "" && (now.Sub(s.Full) >= fullEvery || n.Turn != s.Turn || pressing != s.Pressed)
 	text := c.line(&s, now, full)
-	if e.Agent == "" && !s.Told {
-		if _, err := os.Stat(c.feedback); err == nil {
-			s.Told = true
-			text = "The judges' feedback on your draft is in " + c.feedback + ". " + text
-		}
-	}
 	s.Shown = now
 	if full {
 		s.Full = now
@@ -322,24 +337,21 @@ func span(d time.Duration) string {
 
 // line builds the text and logs the readings it was based on.
 func (c clock) line(s *state, now time.Time, full bool) string {
-	gone := now.Sub(s.Start)
-	i, left := phase(gone)
+	n, used := c.at(s, now)
 	var out []string
 	say := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
-	if i < len(Schedule) {
-		if !s.Shown.IsZero() && i > s.Phase {
-			say("%s time has ended. %s starts now.", Schedule[s.Phase].Name, Schedule[i].Name)
-		}
-		say("Time: %s. %s: %s left. Run: %s used, %s left.", stamp(now), Schedule[i].Name, span(left), span(gone), span(total()-gone))
+	text, _, pressing := c.turn(s, now)
+	if used >= round.Budget {
+		say("Time: %s. The budget of %s is used up.", stamp(now), span(round.Budget))
 	} else {
-		say("Time: %s. The %s run limit has been reached.", stamp(now), span(total()))
+		say("Time: %s. %s. Budget: %s used, %s left.", stamp(now), text, span(used), span(round.Budget-used))
 	}
-	s.Phase = min(i, len(Schedule)-1)
+	s.Turn, s.Pressed = n.Turn, pressing
 	if !full {
 		return strings.Join(out, " ")
 	}
 
-	rec := record{At: now.UTC(), Phase: i}
+	rec := record{At: now.UTC(), Turn: n.Turn}
 	if r, err := usage.Read(c.home); err == nil {
 		t := r.Total()
 		rec.Usage = &t
@@ -402,7 +414,7 @@ func (c clock) line(s *state, now time.Time, full bool) string {
 // record is one line of clock.jsonl, the run's own history.
 type record struct {
 	At        time.Time
-	Phase     int
+	Turn      int
 	Usage     *usage.Total `json:",omitempty"`
 	Container reading
 	App       *app  `json:",omitempty"`

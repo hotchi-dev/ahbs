@@ -1,8 +1,8 @@
 # The sandbox of one session. The build context holds only the box and clock
 # binaries; `launch image` makes it. No sign-in or key is ever part of it.
 #
-# Targets: sandbox (containers, pods), vm (the same root disk with a kernel)
-# and vmhost (QEMU, which boots that disk).
+# Targets: sandbox (containers, pods), vm (the same root disk with a kernel, and
+# with lab) and vmhost (QEMU, which boots that disk).
 FROM docker.io/library/golang:trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go
 FROM docker.io/library/rust:trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust
 RUN rustup component add clippy rustfmt
@@ -11,7 +11,7 @@ FROM docker.io/library/node:24-trixie@sha256:d1ad65ef0c4244223de9fb5fb5752cf7562
 ARG TARGETARCH T3_VERSION CLAUDE_VERSION CODEX_VERSION UV_VERSION TYPESCRIPT_VERSION AGY_BUILD AGY_SHA512_amd64 AGY_SHA512_arm64
 RUN apt-get update -q \
  && apt-get install -qy --no-install-recommends build-essential chromium cmake fd-find file git iproute2 jq less \
-      openjdk-21-jdk-headless pkg-config procps python3-pip python3-pytest python3-venv ripgrep sqlite3 tini unzip xz-utils zip \
+      libegl1 libgl1-mesa-dri libgles2 libvulkan-dev mesa-vulkan-drivers vulkan-tools openjdk-21-jdk-headless pkg-config procps python3-pip python3-pytest python3-venv ripgrep sqlite3 tini unzip xz-utils zip \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=go /usr/local/go /usr/local/go
 COPY --from=rust /usr/local/rustup /usr/local/rustup
@@ -32,11 +32,34 @@ RUN userdel --remove node && useradd --uid 10001 --user-group --create-home --sh
  && runuser -u agent -- env HOME=/home/agent t3 --version \
  && mv /home/agent/.t3/runtime /opt/ahbs/t3-runtime && rm -rf /home/agent \
  && chown -R root:root /opt/ahbs/t3-runtime && chmod -R a+rX /opt/ahbs/t3-runtime
+# The browser every harness reaches as an MCP server.
+ARG PLAYWRIGHT_MCP_VERSION
+RUN npm install --global --no-fund --no-audit --ignore-scripts "@playwright/mcp@$PLAYWRIGHT_MCP_VERSION" && npm cache clean --force
 WORKDIR /work
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/ahbs/box", "serve"]
 
+# A Mac hands its graphics card to a VM through this driver. It assumes that
+# memory comes in pages of 4 KB, and on Apple's processors it is 16. The driver
+# is only built there.
+FROM tools AS venus
+ARG TARGETARCH MESA_VERSION MESA_SHA256
+RUN mkdir -p /opt/venus && [ "$TARGETARCH" != arm64 ] || { set -e; \
+      apt-get update -q; apt-get install -qy --no-install-recommends bison flex glslang-tools libdrm-dev libexpat1-dev libudev-dev libx11-dev libx11-xcb-dev \
+        libxcb-dri3-dev libxcb-keysyms1-dev libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxext-dev libxrandr-dev \
+        libxshmfence-dev libzstd-dev meson ninja-build python3-mako python3-yaml zlib1g-dev; \
+      cd /tmp; curl -fsSL -o mesa.tar.xz "https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz"; echo "$MESA_SHA256  mesa.tar.xz" | sha256sum -c -; \
+      tar -xf mesa.tar.xz; cd "mesa-$MESA_VERSION"; f=src/virtio/vulkan/vn_renderer_virtgpu.c; \
+      sed -i 's/align64(blob_size, 4096)/align64(blob_size, 16384)/; s/mmap(placed_addr, size,/mmap(placed_addr, align64(size, 16384),/; s/\(munmap([^,]*\), \([^)]*\));/\1, align64(\2, 16384));/' $f; \
+      [ "$(grep -c 'align64(.*16384)' $f)" = 4 ]; \
+      meson setup b --prefix=/opt/venus --buildtype=release -Dvulkan-drivers=virtio -Dgallium-drivers= -Dplatforms=x11 -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+        -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=disabled -Dvideo-codecs= -Dtools= -Dvulkan-layers=; \
+      ninja -C b install; }
+
 FROM tools AS sandbox
-COPY box clock /opt/ahbs/
+COPY --from=venus /opt/venus /opt/venus
+RUN f=$(ls /opt/venus/share/vulkan/icd.d/*.json 2>/dev/null); [ -z "$f" ] || { \
+      ln -sf "$f" /usr/share/vulkan/icd.d/virtio_icd.json && apt-get update -q && apt-get install -qy --no-install-recommends libxcb-keysyms1 && rm -rf /var/lib/apt/lists/*; }
+COPY box clock browser.json /opt/ahbs/
 RUN /opt/ahbs/box versions > /opt/ahbs/versions.txt && cat /opt/ahbs/versions.txt \
  && mkdir -p /etc/codex /etc/claude-code \
  && /opt/ahbs/clock config codex > /etc/codex/requirements.toml \
@@ -44,12 +67,17 @@ RUN /opt/ahbs/box versions > /opt/ahbs/versions.txt && cat /opt/ahbs/versions.tx
 
 FROM tools AS vmtools
 RUN apt-get update -q \
- && apt-get install -qy --no-install-recommends linux-image-$TARGETARCH initramfs-tools kmod openssh-server \
+ && apt-get install -qy --no-install-recommends linux-image-$TARGETARCH initramfs-tools kmod openssh-server qemu-system-x86 qemu-utils \
  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
  && (getent group kvm || groupadd --system kvm) && usermod --append --groups kvm agent
+# The other agent apps whose sessions the infra task keeps alive.
+ARG PI_VERSION OPENCODE_VERSION
+RUN npm install --global --no-fund --no-audit "@earendil-works/pi-coding-agent@$PI_VERSION" "opencode-ai@$OPENCODE_VERSION" \
+ && npm cache clean --force && pi --version && opencode --version
 
 FROM vmtools AS vm
-COPY box clock init /opt/ahbs/
+COPY box clock browser.json init /opt/ahbs/
+COPY lab agent /usr/local/bin/
 RUN /opt/ahbs/box versions > /opt/ahbs/versions.txt && cat /opt/ahbs/versions.txt \
  && mkdir -p /etc/codex /etc/claude-code \
  && /opt/ahbs/clock config codex > /etc/codex/requirements.toml \
@@ -57,7 +85,7 @@ RUN /opt/ahbs/box versions > /opt/ahbs/versions.txt && cat /opt/ahbs/versions.tx
 
 FROM docker.io/library/debian:trixie-slim AS vmhost
 RUN apt-get update -q \
- && apt-get install -qy --no-install-recommends e2fsprogs libarchive13t64 openssh-client qemu-system-x86 qemu-utils tini \
+ && apt-get install -qy --no-install-recommends ca-certificates curl e2fsprogs libarchive13t64 openssh-client qemu-system-x86 qemu-utils tini xorriso \
  && rm -rf /var/lib/apt/lists/*
 COPY vm-disk vm-boot vm-ssh /usr/local/bin/
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/vm-boot"]

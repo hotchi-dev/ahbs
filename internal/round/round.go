@@ -23,6 +23,26 @@ type Program struct {
 	ID        string
 	Languages []string
 	KVM       bool // its sessions start micro VMs
+	Limits         // what differs from the round
+}
+
+// Limits are what one session may use. Zero means: as the round says.
+type Limits struct {
+	CPUs      int
+	MemoryGiB int `json:"memory_gib"`
+	DiskGiB   int `json:"disk_gib"` // on an SSD, freed once a run is collected
+	GPUGiB    int `json:"gpu_gib"`  // graphics memory, none by default
+}
+
+// over lets the limits in b replace those in a.
+func (a Limits) over(b Limits) Limits {
+	pick := func(x, y int) int {
+		if y != 0 {
+			return y
+		}
+		return x
+	}
+	return Limits{pick(a.CPUs, b.CPUs), pick(a.MemoryGiB, b.MemoryGiB), pick(a.DiskGiB, b.DiskGiB), pick(a.GPUGiB, b.GPUGiB)}
 }
 
 // Node is one computer. It runs its sets AtOnce sessions at a time and keeps KeepGiB free for
@@ -37,6 +57,9 @@ type Node struct {
 	Engine             string   // docker (default), podman, or colima on a Mac
 	Kubectl            []string // for pods: the command that reaches the cluster
 	KubeNode           string   `json:"kube_node"` // for pods: default Name
+	GPU                string   // amd or nvidia, or shared when it uses the main memory
+	GPUTotal           int      `json:"gpu_total_gib"` // graphics memory the sessions may use together
+	Limits             Limits   // for every session here, whatever its program
 }
 
 // Launch is what the launcher needs besides the nodes. It stays on the
@@ -65,9 +88,7 @@ type Round struct {
 	Hours      int
 	Repeats    int
 	Changeover int `json:"changeover_min"`
-	CPUs       int
-	MemoryGiB  int `json:"memory_gib"`
-	DiskGiB    int `json:"disk_gib"` // on an SSD, freed once a run is collected
+	Limits         // of a session, unless its program or node says otherwise
 	Programs   []Program
 	Models     []Model
 	Helpers    map[string][]string // models each lead may use, itself included
@@ -119,6 +140,9 @@ func Load(round, config []byte) (Round, error) {
 		if !slices.Contains([]string{"", "docker", "podman", "colima"}, m.Engine) || m.Engine == "colima" && m.Sandbox != "vm" {
 			bad = append(bad, fmt.Errorf("%s: engine %q: want docker or podman, or colima for VMs on a Mac", m.Name, m.Engine))
 		}
+		if !slices.Contains([]string{"", "amd", "nvidia", "shared"}, m.GPU) {
+			bad = append(bad, fmt.Errorf("%s: gpu %q: want amd, nvidia or shared", m.Name, m.GPU))
+		}
 		if m.Sandbox == "pod" && len(m.Kubectl) == 0 {
 			bad = append(bad, fmt.Errorf("%s: pods need kubectl, the command that reaches the cluster", m.Name))
 		}
@@ -132,6 +156,15 @@ func Load(round, config []byte) (Round, error) {
 			if err != nil {
 				bad = append(bad, fmt.Errorf("%s: %w", m.Name, err))
 				continue
+			}
+			if p.GPUGiB > 0 && m.GPU == "" {
+				bad = append(bad, fmt.Errorf("%s: %s needs a GPU, which this node does not have", m.Name, set))
+			}
+			if l := r.For(p, m); l.GPUGiB*m.AtOnce > m.GPUTotal && l.GPUGiB > 0 && m.GPU != "" {
+				bad = append(bad, fmt.Errorf("%s: %d sessions of %s need %d GiB of graphics memory, and gpu_total_gib is %d", m.Name, m.AtOnce, p.ID, l.GPUGiB*m.AtOnce, m.GPUTotal))
+			}
+			if p.GPUGiB > 0 && m.GPU == "nvidia" && m.AtOnce > 1 {
+				bad = append(bad, fmt.Errorf("%s: nothing can limit how much of an NVIDIA card a session uses, so at_once must be 1", m.Name))
 			}
 			if p.KVM && m.Sandbox != "vm" {
 				bad = append(bad, fmt.Errorf("%s: %s needs micro VMs, which a %s cannot start", m.Name, set, m.Sandbox))
@@ -210,6 +243,29 @@ func Files(rules, config string) (Round, error) {
 		return Round{}, err
 	}
 	return Load(a, b)
+}
+
+// For returns the limits of a program's sessions on a node.
+func (r Round) For(p Program, n Node) Limits {
+	l := r.Limits.over(p.Limits).over(n.Limits)
+	if n.GPU == "shared" { // the main memory is the graphics memory
+		l.GPUGiB = 0
+	}
+	return l
+}
+
+// Most returns the largest limits among the sessions planned for a node, or
+// among all it could run if it is a spare.
+func (r Round) Most(n Node) (l Limits) {
+	for _, p := range r.Programs {
+		if len(n.Sets) > 0 && !slices.ContainsFunc(n.Sets, func(s string) bool { return strings.HasPrefix(s, p.ID+"/") }) ||
+			p.KVM && n.Sandbox != "vm" || p.GPUGiB > 0 && n.GPU == "" {
+			continue
+		}
+		x := r.For(p, n)
+		l = Limits{max(l.CPUs, x.CPUs), max(l.MemoryGiB, x.MemoryGiB), max(l.DiskGiB, x.DiskGiB), max(l.GPUGiB, x.GPUGiB)}
+	}
+	return
 }
 
 // Waves is how many runs in a row the busiest node does.

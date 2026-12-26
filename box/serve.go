@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,22 +25,30 @@ import (
 	"time"
 
 	"github.com/hotchi-dev/ahbs/internal/pipe"
+	"github.com/hotchi-dev/ahbs/internal/round"
 	"github.com/hotchi-dev/ahbs/internal/whole"
 )
 
 // State is what `box ctl status` prints. It survives a restart of box.
 type State struct {
-	T3      bool       // T3 Code should be running
-	Started *time.Time `json:",omitempty"` // the prompt was sent
-	Draft   *time.Time `json:",omitempty"` // when the draft is copied
-	End     *time.Time `json:",omitempty"` // when the entry is copied
-	Copied  []string   // snapshots that exist
-	Stopped bool       // the session is over, and so are the agent's processes
-	Ended   *time.Time `json:",omitempty"` // when that was
-	DraftOf *time.Time `json:",omitempty"` // the moment the draft shows, later than Draft if a copy failed
-	Errors  []string   `json:",omitempty"`
-	T3Exits int        // times T3 Code had to be started again
-	Linked  bool       // the launcher is connected
+	T3      bool          // T3 Code should be running
+	Started *time.Time    `json:",omitempty"` // the prompt was sent
+	Budget  time.Duration // how long the lead may work
+	Used    time.Duration // of it, without the stretch since Work. The answer to status has it all
+	Work    *time.Time    `json:",omitempty"` // the lead is at work since then, or it waits
+	round.Now
+	Grace   time.Duration // after the turn's limit
+	Halted  bool          // this turn was ended by its limit
+	Held    bool          // nobody has said yet that its prompt arrived
+	Broken  bool          // the sandbox went down while the lead was at work
+	Paused  *time.Time    `json:",omitempty"` // since when it waits
+	Copied  []string      // snapshots that exist
+	Stopped bool          // the session is over, and so are the agent's processes
+	Ended   *time.Time    `json:",omitempty"` // when that was
+	Errors  []string      `json:",omitempty"`
+	NoDraft bool          // it could not be copied
+	T3Exits int           // times T3 Code had to be started again
+	Linked  bool          // the launcher is connected
 }
 
 type box struct {
@@ -49,9 +58,12 @@ type box struct {
 	conn   *pipe.Conn     // the one link uses
 	up     chan struct{}  // closed while a launcher is connected
 	drafts sync.Mutex     // held while the draft is copied
+	asked  atomic.Bool    // the draft is being copied
 	ending sync.Mutex     // held while the session ends
 	tasks  sync.WaitGroup // copies and the end, which run on the side
 	start  sync.Once      // T3 Code
+	server atomic.Int64   // its process
+	clock  sync.Mutex     // held while the lead's work begins or ends
 }
 
 func serve(ctx context.Context) error {
@@ -69,6 +81,17 @@ func serve(ctx context.Context) error {
 	if raw, err := os.ReadFile(filepath.Join(varDir, "state.json")); err == nil {
 		if err := json.Unmarshal(raw, &b.st); err != nil {
 			return fmt.Errorf("state.json: %w", err)
+		}
+		b.recover()
+	}
+	if os.Getuid() == 0 {
+		if _, err := os.Stat("/dev/nvidiactl"); err == nil { // its libraries come from the node
+			if out, err := exec.Command("ldconfig").CombinedOutput(); err != nil {
+				b.trouble("ldconfig", fmt.Errorf("%w: %s", err, out))
+			}
+		}
+		if err := browser("/dev/dri/renderD*", "/opt/ahbs/browser.json"); err != nil {
+			b.trouble("browser", err)
 		}
 	}
 	if err := prepareHome(); err != nil {
@@ -113,6 +136,22 @@ func serve(ctx context.Context) error {
 	}
 }
 
+// browser sets Chromium to draw without a graphics card where there is none.
+func browser(cards, config string) error {
+	if all, _ := filepath.Glob(cards); len(all) > 0 {
+		return nil
+	}
+	b, err := os.ReadFile(config)
+	if err != nil {
+		return err
+	}
+	soft := strings.Replace(string(b), `"--use-angle=vulkan", "--enable-features=Vulkan", "--disable-vulkan-surface"`, `"--use-angle=swiftshader", "--enable-unsafe-swiftshader"`, 1)
+	if soft == string(b) {
+		return nil // a second start
+	}
+	return whole.Write(config, []byte(soft), 0o644)
+}
+
 // prepareHome fills an empty home, which may be a folder of the host.
 func prepareHome() error {
 	if os.Getuid() != 0 {
@@ -128,6 +167,13 @@ func prepareHome() error {
 	}
 	if err := os.Chmod("/tmp", 0o1777); err != nil {
 		return err
+	}
+	// The graphics card is there for the agent. The nodes are this container's.
+	cards, _ := filepath.Glob("/dev/dri/render*")
+	for _, c := range cards {
+		if err := os.Chmod(c, 0o666); err != nil {
+			fmt.Fprintln(os.Stderr, "box:", err) // the engine may have taken care of it
+		}
 	}
 	rt := home + "/.t3/runtime"
 	if _, err := os.Lstat(rt); errors.Is(err, fs.ErrNotExist) {
@@ -232,14 +278,25 @@ func (b *box) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 }
 
+// While the lead waits, or after its turn was ended, no model answers. T3 Code
+// starts a harness again that was ended, and it would go on where it was.
 func (b *box) models() http.Handler {
-	return &httputil.ReverseProxy{Transport: b, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
+	pass := &httputil.ReverseProxy{Transport: b, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", "models", "models"
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			http.Error(w, "the model service is unavailable, try again", http.StatusServiceUnavailable)
 		}}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s := b.get(); s.Started != nil && s.Work == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"error":{"type":"permission_error","message":"This turn is over. The next one comes with its own message."}}`)
+			return
+		}
+		pass.ServeHTTP(w, r)
+	})
 }
 
 // connect is a web proxy for HTTPS. The launcher decides what may be reached.
@@ -286,6 +343,9 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 	case "status":
 	case "t3":
 		b.set(func(s *State) { s.T3 = true })
+		if q.Get("again") != "" { // it does not answer any more
+			killAgent(agents)
+		}
 		b.start.Do(func() { go b.t3(context.Background()) })
 		// T3 Code's own commands take over its data when no server runs yet,
 		// and the server then refuses to start. So nobody may be early.
@@ -294,10 +354,9 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "start":
-		draft, e1 := time.ParseDuration(q.Get("draft"))
-		end, e2 := time.ParseDuration(q.Get("end"))
-		if err := errors.Join(e1, e2); err != nil || draft <= 0 || end <= draft {
-			http.Error(w, "start wants draft and end, in that order", http.StatusBadRequest)
+		budget, err := time.ParseDuration(q.Get("budget"))
+		if err != nil || budget <= 0 {
+			http.Error(w, "start wants to know the budget", http.StatusBadRequest)
 			return
 		}
 		if b.get().Started != nil {
@@ -305,15 +364,138 @@ func (b *box) control(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		now := time.Now().UTC()
-		d, e := now.Add(draft), now.Add(end)
-		b.set(func(s *State) { s.Started, s.Draft, s.End = &now, &d, &e })
+		b.set(func(s *State) {
+			s.Started, s.Budget, s.Work, s.Now, s.Held = &now, budget, &now, round.Now{Turn: 1, Since: now}, true
+		})
+	case "pause":
+		b.pause(false)
+	case "go":
+		b.clock.Lock()
+		if n, err := strconv.Atoi(q.Get("n")); err == nil && n == b.get().Turn {
+			b.set(func(s *State) { s.Held = false })
+		}
+		b.clock.Unlock()
+	case "turn":
+		n, e1 := strconv.Atoi(q.Get("n"))
+		limit, e2 := time.ParseDuration(cmp.Or(q.Get("max"), "0"))
+		grace, e3 := time.ParseDuration(cmp.Or(q.Get("grace"), "0"))
+		err := errors.Join(e1, e2, e3)
+		if err == nil {
+			err = b.turn(n, limit, grace)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	case "draft":
+		if s := b.get(); s.Started == nil || s.Stopped || s.Work != nil {
+			http.Error(w, "a draft is what a waiting lead has made", http.StatusConflict)
+			return
+		}
+		if b.asked.CompareAndSwap(false, true) { // it can take minutes
+			b.tasks.Go(func() { b.draft(); b.asked.Store(false) })
+		}
 	case "finish":
 		b.finish()
 	default:
 		http.Error(w, "unknown request", http.StatusNotFound)
 		return
 	}
-	json.NewEncoder(w).Encode(b.get())
+	s := b.get()
+	s.Used = s.used(time.Now())
+	json.NewEncoder(w).Encode(s)
+}
+
+// used is how much of its budget the lead has worked.
+func (s State) used(now time.Time) time.Duration {
+	if s.Work != nil && !s.Stopped {
+		return s.Used + now.Sub(*s.Work)
+	}
+	return s.Used
+}
+
+// recover sorts out a sandbox that went down while the lead was at work. It had
+// worked until the last line of the trace, and the time since then is free.
+func (b *box) recover() {
+	s := b.get()
+	if s.Work == nil || s.Stopped {
+		return
+	}
+	last := *s.Work
+	if i, err := os.Stat(filepath.Join(varDir, "resources.jsonl")); err == nil && i.ModTime().After(last) {
+		last = i.ModTime().UTC()
+	}
+	b.set(func(s *State) { // on the disk too, or a second crash would count the first
+		if !s.Held {
+			s.Used += last.Sub(*s.Work)
+		}
+		s.Work, s.Paused, s.Broken = nil, &last, true
+	})
+}
+
+// pause ends a stretch of work. What the lead left running is frozen, or ended
+// if its turn ran over its limit. T3 Code goes on either way.
+func (b *box) pause(over bool) {
+	b.clock.Lock()
+	defer b.clock.Unlock()
+	if s := b.get(); s.Started == nil || s.Stopped || s.Work == nil {
+		return
+	}
+	if over {
+		if left := killAgent(b.leads); left > 0 {
+			b.trouble("end the turn", fmt.Errorf("%d processes are still there", left))
+		}
+	} else {
+		reach(b.leads, syscall.SIGSTOP)
+	}
+	now := time.Now().UTC()
+	b.set(func(s *State) {
+		if !s.Held { // without its prompt the lead had nothing to do
+			s.Used = s.used(now)
+		}
+		s.Work, s.Paused, s.Halted = nil, &now, over
+	})
+}
+
+// turn lets the lead work: in the next turn, or again in the one it has. Asking
+// twice changes nothing. The time of a new turn runs on trial until "go" says
+// that its prompt arrived, so a launcher that ends in between costs nothing.
+func (b *box) turn(n int, limit, grace time.Duration) error {
+	b.clock.Lock()
+	defer b.clock.Unlock()
+	s := b.get()
+	switch {
+	case s.Started == nil || s.Stopped:
+		return errors.New("the session is not running")
+	case n == s.Turn && s.Work != nil:
+		reach(b.leads, syscall.SIGCONT)
+		return nil
+	case n != s.Turn && n != s.Turn+1 || n == s.Turn+1 && s.Work != nil:
+		return fmt.Errorf("turn %d cannot follow turn %d now", n, s.Turn)
+	}
+	now := time.Now().UTC()
+	next := s.Now
+	next.Free = now.Sub(*s.Started) - s.Used
+	if n > s.Turn {
+		next.Turn, next.Since, next.Max = n, now, limit
+	} else if s.Held {
+		next.Since = now
+	} else {
+		next.Since = next.Since.Add(now.Sub(*s.Paused))
+	}
+	raw, _ := json.Marshal(next)
+	if err := whole.Write(turns, raw, 0o644); err != nil {
+		return err
+	}
+	b.set(func(s *State) {
+		if n > s.Turn {
+			s.Grace, s.Halted, s.Held = grace, false, true
+		}
+		s.Broken = false
+		s.Now, s.Work, s.Paused = next, &now, nil
+	})
+	reach(b.leads, syscall.SIGCONT)
+	return nil
 }
 
 // The time a copy may take.
@@ -326,11 +508,13 @@ var (
 // largest is the most a copy may have. The launcher takes a little more.
 var largest int64 = 4 << 30
 
-// times starts the draft when it is due and ends the session. It does not wait
-// for a copy itself, so none can hold up the end.
+// onTrial is how long a turn may run before its prompt is known to have arrived.
+var onTrial = time.Minute
+
+// times ends a turn at its limit and the session when its budget is used up. It
+// needs no launcher for either, and does not wait for a copy itself, so none can
+// hold up the end.
 func (b *box) times(ctx context.Context) {
-	var draft, end atomic.Bool // under way
-	next := time.Time{}
 	for tick := time.NewTicker(200 * time.Millisecond); ; {
 		select {
 		case <-ctx.Done():
@@ -338,29 +522,40 @@ func (b *box) times(ctx context.Context) {
 		case <-tick.C:
 		}
 		s, now := b.get(), time.Now()
-		if s.Started == nil {
+		if s.Work == nil || s.Stopped {
 			continue
 		}
-		if !s.Stopped && now.After(*s.Draft) && now.Before(*s.End) && now.After(next) && !slices.Contains(s.Copied, "draft") && draft.CompareAndSwap(false, true) {
-			next = now.Add(30 * time.Second) // when this one fails
-			b.tasks.Go(func() { b.draft(); draft.Store(false) })
+		if s.Held { // nothing counts yet, so nothing can end
+			if now.Sub(*s.Work) > onTrial {
+				b.pause(false)
+			}
+			continue
 		}
-		if now.After(*s.End) && end.CompareAndSwap(false, true) {
+		if s.used(now) >= s.Budget {
 			b.tasks.Go(b.finish)
+			return
+		}
+		if s.Max > 0 && now.Sub(s.Since) >= s.Max+s.Grace {
+			b.pause(true)
 		}
 	}
 }
 
+// draft copies the project once, without its largest files if it has to.
 func (b *box) draft() {
 	b.drafts.Lock()
 	defer b.drafts.Unlock()
-	if slices.Contains(b.get().Copied, "draft") {
+	if s := b.get(); s.NoDraft || slices.Contains(s.Copied, "draft") {
 		return
 	}
-	now := time.Now().UTC()
 	if b.copy("draft", false, draftTime) {
-		b.set(func(s *State) { s.DraftOf = &now })
+		return
 	}
+	if b.copy("draft", true, slimTime) {
+		b.trouble("copy the draft", errors.New("files over 20 MB were left out"))
+		return
+	}
+	b.set(func(s *State) { s.NoDraft = true })
 }
 
 // finish ends the session. The agent's processes go first and at once, so
@@ -369,11 +564,13 @@ func (b *box) draft() {
 func (b *box) finish() {
 	b.ending.Lock()
 	defer b.ending.Unlock()
+	b.clock.Lock()
 	if s := b.get(); !s.Stopped {
 		now := time.Now().UTC()
-		b.set(func(s *State) { s.Stopped, s.Ended = true, &now }) // T3 Code is not started again
+		b.set(func(s *State) { s.Used, s.Work, s.Stopped, s.Ended = min(s.used(now), s.Budget), nil, true, &now }) // T3 Code is not started again
 	}
-	if left := killAgent(); left > 0 {
+	b.clock.Unlock()
+	if left := killAgent(agents); left > 0 {
 		b.trouble("end the session", fmt.Errorf("%d processes are still there", left))
 	}
 	if !slices.Contains(b.get().Copied, "entry") && !b.copy("entry", false, entryTime) && b.copy("entry", true, slimTime) {
@@ -471,7 +668,11 @@ func (b *box) t3(ctx context.Context) {
 		}
 		c := command(ctx, "t3", "serve", "--host", "127.0.0.1", "--port", strconv.Itoa(t3Port), "--base-dir", home+"/.t3")
 		c.Dir, c.Stdout, c.Stderr = filepath.Dir(work), f, f
-		err = c.Run()
+		if err = c.Start(); err == nil {
+			b.server.Store(int64(c.Process.Pid))
+			err = c.Wait()
+			b.server.Store(0)
+		}
 		f.Close()
 		if b.get().Stopped {
 			return
@@ -501,15 +702,24 @@ func listening(limit time.Duration) error {
 	}
 }
 
+// belongs says whether a process runs with a user's rights in any way: as the
+// real, effective, saved or file system user.
+func belongs(status string, user int) bool {
+	for l := range strings.SplitSeq(status, "\n") {
+		if ids, ok := strings.CutPrefix(l, "Uid:"); ok {
+			return slices.Contains(strings.Fields(ids), strconv.Itoa(user))
+		}
+	}
+	return false
+}
+
 // agents lists the agent's processes, without the copies box makes.
 func agents() (pids []int) {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
-		i, err := os.Stat(d)
-		if err != nil {
-			continue
-		}
-		if s, ok := i.Sys().(*syscall.Stat_t); !ok || s.Uid != agent {
+		// The folder can belong to root although the process does not.
+		status, _ := os.ReadFile(d + "/status")
+		if !belongs(string(status), agent) {
 			continue
 		}
 		b, err := os.ReadFile(d + "/stat")
@@ -535,12 +745,12 @@ func isOurs(sid int) bool { _, ok := ours.Load(sid); return ok }
 
 // killAgent ends every process of the agent and returns how many would not go.
 // One that starts while it looks is caught by the next look.
-func killAgent() (left int) {
+func killAgent(list func() []int) (left int) {
 	if os.Getuid() != 0 {
 		return 0
 	}
 	for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		now := agents()
+		now := list()
 		if len(now) == 0 || time.Now().After(end) {
 			return len(now)
 		}
@@ -550,11 +760,77 @@ func killAgent() (left int) {
 	}
 }
 
+// process is what box needs to know about one of the agent's.
+type process struct {
+	parent int
+	name   string // the first word of its command line
+}
+
+// leads lists the processes that are the lead's work and not T3 Code's server.
+func (b *box) leads() (pids []int) {
+	all := map[int]process{}
+	for _, p := range agents() {
+		stat, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", p))
+		line, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", p))
+		// The name in brackets may hold anything, so count from the last one.
+		if f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:])); len(f) > 1 {
+			up, _ := strconv.Atoi(f[1])
+			name, _, _ := strings.Cut(string(line), "\x00")
+			all[p] = process{up, name}
+		}
+	}
+	server := int(b.server.Load())
+	for p := range all {
+		if !served(all, server, p) {
+			pids = append(pids, p)
+		}
+	}
+	return pids
+}
+
+// served says whether a process is part of T3 Code's server: what box started,
+// the program below that, and its helpers, which are direct children. Whatever a
+// lead starts has its harness in between or has lost its parent, so calling
+// itself the same does not help.
+func served(all map[int]process, server, pid int) bool {
+	for pid != server {
+		p, ok := all[pid]
+		if !ok || p.parent != server && !strings.Contains(p.name, "/versions/") {
+			return false
+		}
+		pid = p.parent
+	}
+	return server != 0
+}
+
+// reach sends a signal to every process on a list, also to those that start
+// meanwhile.
+func reach(list func() []int, sig syscall.Signal) {
+	if os.Getuid() != 0 {
+		return
+	}
+	done := map[int]bool{}
+	for range 50 {
+		fresh := false
+		for _, p := range list() {
+			if !done[p] {
+				syscall.Kill(p, sig)
+				done[p], fresh = true, true
+			}
+		}
+		if !fresh {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // Sample is one line of resources.jsonl, the trace the results PDF reads.
 type Sample struct {
 	At                              time.Time
 	CPUUsec, MemoryBytes, PeakBytes uint64
 	OOMKills                        uint64
+	GPUBytes                        uint64 `json:",omitempty"` // graphics memory, where the kernel counts it
 	DiskBytes                       uint64 `json:",omitempty"` // every five minutes
 }
 
@@ -622,6 +898,14 @@ func sample() (Sample, error) {
 			}
 		}
 		return 0, fmt.Errorf("%s has no %s", file, field)
+	}
+	if raw, err := os.ReadFile(filepath.Join(cgroup, "dmem.current")); err == nil {
+		for l := range strings.SplitSeq(string(raw), "\n") {
+			if _, n, ok := strings.Cut(l, "/vram "); ok {
+				v, _ := strconv.ParseUint(strings.TrimSpace(n), 10, 64)
+				s.GPUBytes += v
+			}
+		}
 	}
 	var e [4]error
 	s.CPUUsec, e[0] = read("cpu.stat", "usage_usec")

@@ -18,6 +18,10 @@ done
 modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null
 [ -e /dev/kvm ] && chgrp kvm /dev/kvm && chmod 660 /dev/kvm
 modprobe qemu_fw_cfg
+# The machines of the lab, when the task needs them.
+if [ -e /dev/vdb ]; then
+  mkdir -p /opt/lab && mount -t iso9660 -o ro /dev/vdb /opt/lab
+fi
 mkdir -p /root/.ssh && chmod 700 /root/.ssh
 cat /sys/firmware/qemu_fw_cfg/by_name/opt/ahbs/key/raw > /root/.ssh/authorized_keys
 ssh-keygen -A >/dev/null

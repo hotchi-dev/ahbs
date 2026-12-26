@@ -1,14 +1,42 @@
-# Route simulator: plan and replay a Minecraft journey
+# Route simulator: play a bot's Minecraft run before the bot does
 
-A bot plays Minecraft on its own. Before it commits to a journey, its developer wants to know whether it can finish, how long it will take and what it will use on the way.
+A bot plays Minecraft on its own. Before trying a change in the real game, its
+developer wants to know whether the bot can finish, how long it takes and what it
+uses on the way.
 
-Build a standalone simulator in your assigned language. Given the worlds, a player's starting state and one to five destinations in order, find the fastest journey the player can actually complete. Let a person watch the journey, inspect a questionable move and repeat the test with different conditions. The tool must work independently of the bot and the live server.
+Build a standalone simulator in your assigned language. It opens real worlds,
+plays the game's rules tick by tick and lets the bot act in it as it does in the
+game. It plans trips itself, and shows a person what happened. Two things must
+work from start to finish:
 
-## Who you’re building for
+- **A journey:** one to five destinations in order, on Hard, by the fastest way
+  the player can really complete.
+- **The iron run:** the bot starts with nothing in a new world on Peaceful and
+  ends with a full set of iron armour, sword, pickaxe, axe and shovel, 33 ingots
+  in all.
 
-Your primary user is **the developer who builds and tests the bot’s navigation**. They know Minecraft and can inspect a world save and a bot run. They need to decide whether a change to the bot’s movement or route choices is safe to try in the game. A journey can take most of an hour to play out, so they need to repeat it quickly and understand any differences.
+## What this is for
 
-Imagine the bot gets stuck under a bridge on the third leg of a trip. Its developer wants to find the first move the bot could not make, see the terrain and player state at that moment, and rerun the trip with one condition changed. They need to tell whether the route was wrong, the world changed, or the simulation missed a game rule. A trustworthy result makes those limits visible.
+A developer builds a bot that plays Minecraft through a Java mod. Trying a change
+means starting the real game and waiting: most of an hour for one run, and many
+runs until a pattern shows. The bot walks in circles in front of a tunnel, or
+leaves a mine without a way back, and nobody knows until it happens.
+
+With your tool the developer runs **the same bot, unchanged,** through a hundred
+such trips while the kettle boils, and believes the result. When the tool says
+47 minutes, the game takes 47 minutes. When the bot gets stuck in the game, it
+gets stuck at the same block in the tool.
+
+Keep that in mind when this page leaves a choice to you:
+
+1. What the tool says is what the game does. Where it is not sure, it says so.
+2. The real bot can drive it through the Java interface, from start to finish.
+3. It is fast without a screen, and with one it shows what happened and points at
+   the first move that went wrong.
+4. It covers more of the game: more blocks, more mods.
+
+The developer knows Minecraft and can read a world save and a bot's log. The tool
+must work without the bot and without a live server.
 
 ## The journey
 
@@ -21,6 +49,9 @@ Imagine the bot gets stuck under a bridge on the third leg of a trip. Its develo
 
 Use Minecraft Java Edition 1.21.1 on Hard as the baseline, at 20 game ticks per second unless the scenario specifies another rate. Let the tester specify the game version, player physics, equipment, starting health, hunger, saturation, exhaustion, air and inventory. Make it clear which versions and settings you support. The selected version's survival rules apply unless the scenario explicitly changes them.
 
+The iron run is on Peaceful, where food does not drain and health returns by
+itself. Its world is generated before it starts and supplied as a save.
+
 Support importing actual Minecraft saves and terrain produced by Minecraft world generation. Let the tester add maps, expand the available terrain and enable or disable mod support. The only modded travel mechanic required for this challenge is Waystones. Work on copies and preserve the original saves.
 
 Handle journeys spanning **two maps of 8,192 × 8,192 blocks each**, with the complete supplied terrain available for planning. Include elevation, mountain passes, cliffs, caves, tunnels, overhangs, water and structures. A bridge and the path beneath it can occupy the same horizontal coordinates. Missing terrain must be identified.
@@ -29,11 +60,13 @@ Handle journeys spanning **two maps of 8,192 × 8,192 blocks each**, with the co
 
 **Movement and collisions.** Account for walking, sprinting, jumping, sprint jumping, climbing, falling and landing. Include the time and space needed to start a move, clear an obstacle and land safely. A standing player needs two clear whole blocks. Respect body width, headroom and the player's actual pose throughout a move. Account for fall damage and whether the player survives.
 
-**Terrain and placed objects.** Detect obstacles from the world, including tree trunks, leaves, fences, gates, doors and low ceilings. Respect their collision shapes and states. The player can open or close a door when the game permits it. A door's position after it moves matters. Moving entities and screenshot recognition are outside this challenge.
+**Terrain and placed objects.** Detect obstacles from the world, including tree trunks, leaves, fences, gates, doors and low ceilings. Respect their collision shapes and states. The player can open or close a door when the game permits it. A door's position after it moves matters. Dropped items are part of the core. Animals, villagers and monsters are not, and neither is recognising screenshots.
 
 **Water.** Distinguish wading in shallow water, swimming, sprint swimming, and running on a dry bank. For this challenge, sprint swimming requires at least two blocks of water depth and a submerged player able to sprint. Account for entering and leaving water, breathing and drowning.
 
 **Survival and building.** The player may detour, break blocks, place blocks or jump and place a block beneath them. Respect reach, available tools, mining time, valid placement, headroom and support. Building supplies are finite. Breaking a block yields only the drops that the player can actually obtain and use. Charge for the actions and keep the resulting changes.
+
+**Gathering and making.** Everything the iron run needs: wood, stone, coal and iron ore, sticks, a workbench, furnaces and torches. A block takes as long to break as in the game, with the tool in hand, and drops what the game drops. Drops lie where they fall, can roll into places the player cannot reach, and are picked up by going there. Tools wear out. Crafting needs the right items and, for larger recipes, a workbench within reach. Smelting takes its real time and fuel, and goes on while the player is elsewhere. The inventory has the game's slots and stack sizes. Read recipes, drops and hardness from the game's own data files where you can.
 
 **Hunger.** Apply Hard survival rules. Exhaustion depletes saturation before food. At six food points or fewer the player cannot start sprinting. Account for regeneration and starvation, which can be fatal on Hard. The player has unlimited bread. Eating takes time. Account for when it is possible and whether stopping to eat improves the journey.
 
@@ -73,8 +106,8 @@ or a zip of one, and plan in it. The text fixture is not enough.
   treated.
 - **Never write to the save.** It must also open while the game has it locked,
   or say clearly that it cannot.
-- **Fit the sandbox.** Two maps of 8,192 × 8,192 blocks must open within 8 GB,
-  so load what the search needs. Report the import time and peak memory.
+- **Fit the sandbox.** Two maps of 8,192 × 8,192 blocks must open within
+  {{memory}} GB, so load what the search needs. Report the import time and peak memory.
 
 `./run import WORLD` prints the dimensions, chunk counts by state, unknown
 blocks, time and memory. `./run serve WORLD` starts a session in that world at
@@ -90,9 +123,27 @@ Run the same journey at normal and accelerated speed from identical starting con
 
 Check accuracy against Minecraft itself as well. Show the observed game behavior and the simulator’s prediction for representative moves. Report timing and position errors and explain any limits on the comparison. Two simulation speeds can agree and still reproduce a game rule incorrectly.
 
+## With and without a screen
+
+Everything runs both ways, and both are core:
+
+- **Headless:** no display, no graphics card and no browser. This is how many
+  runs go at once and how the Java interface is used in tests. `./run serve` and
+  every other command work like this by default.
+- **With visuals:** a person watches the world in 3D while the run happens, or
+  afterwards from its recording. Show the terrain, caves included, the player,
+  the path ahead, blocks as they change, dropped items, and the player's state.
+  The viewer can pause, step one tick, change the speed, go back and follow the
+  player or look around freely. `./run view` opens it, also for a run that the
+  bot is driving at that moment.
+
+Watching must not change anything. The same run gives the same result on every
+tick with the view open, closed or paused. Use the graphics card when there is
+one, and still show the run without it.
+
 ## Show that it works
 
-Deliver the runnable project, source, repeatable tests and a short guide. Include a visual replay of an actual computed journey. Show where the player is, how the world changes, which stops have been reached, and the player's remaining health, food, air and building supplies.
+Deliver the runnable project, source, repeatable tests and a short guide. Include a recording of an actual computed journey and of an iron run that the viewer can open. Show where the player is, how the world changes, which stops have been reached, and the player's remaining health, food, air and supplies.
 
 Report **simulated travel time** per leg and overall in ticks and equivalent seconds at the stated tick rate. Measure wall-clock time for loading, preparation, route finding and simulation, plus total time from opening the worlds to a verified result. Show peak memory. Report the simulation speedup as equivalent play time divided by measured simulation time. Label any overlapping measurements.
 
@@ -106,7 +157,8 @@ Your assigned language is Rust, Python or TypeScript. Decide yourself whether
 the tool is a website or a desktop or terminal app, and say why in the guide.
 
 - **Rust and Python entries** keep the world, physics, planner and
-  `serve` in the assigned language. TypeScript may be used for the front end.
+  `serve` in the assigned language. JavaScript or TypeScript may be used for
+  the graphical front end and for serving it.
   Compiling Rust or Python to WebAssembly for the browser is fine.
 - **TypeScript entries** may move single hot algorithms to Rust or C. State
   which ones and show the measurement that justified it.
@@ -155,6 +207,28 @@ a different height in the same column does not satisfy a stop.
 Report separate results for routing, replay, game validation and import.
 If resources run out, preserve the last successful smaller case and
 report what limited the full run.
+
+## Core and extra credit
+
+The core is everything above: the rules of the game, whole saves, the five-stop
+journey, the iron run, the Java interface, running headless and with visuals, and
+speed without losing accuracy. All of it has to
+work before extras count. After the round, judges let a real bot play
+the iron run in every entry, on worlds it has also played in the real game, and
+compare the times and the reasons it stopped.
+
+Extra credit, in this order:
+
+1. **Closer times.** How near the simulated time of a finished trip is to the
+   time the real game took.
+2. **Faster journeys** that the player can really complete.
+3. **More mods.** Collision shapes, hardness, tools and drops of modded blocks,
+   read from the mods' own files where possible. Counted by how many blocks
+   behave correctly, not by how many names are known. The mods in
+   [`mods.md`](mods.md) count first.
+4. **Monsters** on Hard: where they appear, how they move and what they do.
+5. **More of what helps the developer:** comparing two versions of the bot,
+   running many trips at once, finding the shortest case that still fails.
 
 ## What happens afterwards
 

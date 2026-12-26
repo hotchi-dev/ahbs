@@ -59,14 +59,7 @@ func (l *launcher) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, s := range slots {
-		if s.Program.KVM { // its four machines come from a command that does not exist yet
-			if _, err := os.Stat(filepath.Join(l.root, "lab")); err != nil {
-				return fmt.Errorf("%s needs lab, the command that runs its machines, which is not built yet", s.ID)
-			}
-		}
-	}
-	if out, err := output(exec.CommandContext(ctx, "git", "-C", l.root, "status", "--porcelain", "--", "RULES.md", "round.json", "tasks", "skills")); err != nil || out != "" {
+	if out, err := output(exec.CommandContext(ctx, "git", "-C", l.root, "status", "--porcelain", "--", "RULES.md", "round.json", "care", "tasks", "skills")); err != nil || out != "" {
 		return errors.Join(err, fmt.Errorf("commit these first, sessions get the committed version:\n%s", out))
 	}
 	if err := os.MkdirAll(l.results, 0o755); err != nil {
@@ -83,9 +76,22 @@ func (l *launcher) run(ctx context.Context) error {
 		for _, s := range slots {
 			fmt.Printf("%-26s %-10s %s, %s\n", s.ID, s.On.Name, s.Model.ID, s.Model.Effort)
 		}
-		return fmt.Errorf("%d sessions of up to %d hours. Nothing was started: add -yes", len(slots), l.Hours)
+		return fmt.Errorf("%d sessions with a budget of %d hours. Nothing was started: add -yes", len(slots), l.Hours)
+	}
+	// A node may be asked for more than it can take at once, with -only.
+	places := map[string]chan bool{}
+	for _, s := range slots {
+		if places[s.On.Name] == nil {
+			places[s.On.Name] = make(chan bool, s.On.AtOnce)
+		}
 	}
 	return each(slots, slotName, func(slot round.Slot) error {
+		select {
+		case places[slot.On.Name] <- true:
+			defer func() { <-places[slot.On.Name] }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		s, err := l.session(ctx, slot, key, false)
 		if err != nil {
 			return err
@@ -95,6 +101,10 @@ func (l *launcher) run(ctx context.Context) error {
 			s.say("is done already")
 			return nil
 		}
+		s.grace = round.Grace
+		if s.turns, err = l.prompts(ctx, s.Commit); err != nil {
+			return err
+		}
 		live, unlink := context.WithCancel(ctx)
 		defer unlink()
 		switch s.Status {
@@ -103,7 +113,7 @@ func (l *launcher) run(ctx context.Context) error {
 			s.connect(live)
 		case "", "starting":
 			for try := 1; ; try++ {
-				if err = s.bring(live, prompt); err == nil || ctx.Err() != nil || try == 3 {
+				if err = s.bring(live, s.turns[0].Text); err == nil || ctx.Err() != nil || try == 3 {
 					break
 				}
 				s.say("did not start, trying again: %v", err)
@@ -149,14 +159,14 @@ func (s *session) bring(ctx context.Context, text string) error {
 			return fmt.Errorf("%s has started, but its threads cannot be read: %w", s.name(), err)
 		}
 		if len(ids) > 0 {
-			s.Started = st.Started
+			s.Started, s.Turn = st.Started, 1
 			s.say("had started already, picked up")
 			return s.running(ids[len(ids)-1])
 		}
 		s.say("the prompt never arrived, starting over")
 		s.Sent, s.Started = nil, nil
 	}
-	if err := s.fresh(ctx, text, draftAt, time.Duration(s.l.Hours)*time.Hour); err != nil {
+	if err := s.fresh(ctx, text, time.Duration(s.l.Hours)*time.Hour); err != nil {
 		return err
 	}
 	s.say("started")
@@ -185,7 +195,7 @@ func (s *session) threads(ctx context.Context) (ids []string, err error) {
 
 // fresh starts a session from nothing. bring has made sure that what is left
 // of an earlier attempt can go.
-func (s *session) fresh(ctx context.Context, text string, draft, end time.Duration) error {
+func (s *session) fresh(ctx context.Context, text string, budget time.Duration) error {
 	if !s.hasImage(ctx, s.tag) {
 		return fmt.Errorf("%s has no current image: run launch image", s.sandbox.Node.Name)
 	}
@@ -215,7 +225,7 @@ func (s *session) fresh(ctx context.Context, text string, draft, end time.Durati
 	s.connect(ctx)
 	for range 60 {
 		if st, err := s.status(ctx); err == nil && st.Linked {
-			return s.begin(ctx, text, draft, end)
+			return s.begin(ctx, text, budget)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -224,7 +234,7 @@ func (s *session) fresh(ctx context.Context, text string, draft, end time.Durati
 
 func (l *launcher) status(context.Context) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "SESSION\tNODE\tWAVE\tSTATE\tWORKED\tT3 CODE\tFEEDBACK\tLAST SEEN")
+	fmt.Fprintln(w, "SESSION\tNODE\tWAVE\tSTATE\tTURN\tWORKED\tT3 CODE\tFEEDBACK\tLAST SEEN")
 	count := map[string]int{}
 	for _, s := range l.Slots {
 		var r record
@@ -235,7 +245,7 @@ func (l *launcher) status(context.Context) error {
 		}
 		count[r.Status]++
 		seen := time.Since(r.Seen).Round(time.Second).String() + " ago"
-		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", s.ID, r.Node, r.Wave, r.Status, r.Worked, r.T3, r.Feedback, seen)
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%d\t%s\t%s\t%s\t%s\n", s.ID, r.Node, r.Wave, r.Status, r.Turn, r.Worked, r.T3, r.Feedback, seen)
 	}
 	w.Flush()
 	fmt.Println()
@@ -260,7 +270,7 @@ func (l *launcher) existing(id string) (*session, error) {
 	}
 	for _, n := range l.Nodes {
 		if n.Name == s.record.Node {
-			s.sandbox = sandbox{host{n, l}, id, s.Image}
+			s.sandbox = sandbox{host: host{n, l}, id: id, tag: s.Image}
 			return s, nil
 		}
 	}
@@ -277,12 +287,12 @@ func (l *launcher) feedback(_ context.Context, id, file string) error {
 		return err
 	}
 	if s.Feedback != "" {
-		return errors.New("this session already has its feedback")
+		return errors.New("this session has gone on already")
 	}
 	if err := whole.Write(s.path("feedback.md"), b, 0o600); err != nil {
 		return err
 	}
-	fmt.Println("the running launcher delivers it once the draft is copied")
+	fmt.Println("the running launcher sends it with the next turn")
 	return nil
 }
 

@@ -25,21 +25,23 @@ func TestShort(t *testing.T) {
 		t.Fatal(err)
 	}
 	vm, small, spare := r.Nodes[0], r.Nodes[2], r.Nodes[4]
+	// The workstation is there twice: 6 VMs of 10 GiB, 4 containers planned with
+	// 5, and 8 that stay free. Disk: 10 sessions of 64 and 30 that stay free.
 	for _, c := range []struct {
 		m    round.Node
 		f    free
 		want string
 	}{
-		{vm, free{CPUs: 24, Mem: 56, HDD: 414, VMs: true}, ""},
-		{vm, free{CPUs: 24, Mem: 50, HDD: 400}, "virtualization, 6 GiB more memory, 14 GiB more disk"},
-		{small, free{CPUs: 12, Mem: 19, HDD: 222}, ""}, // caps add up to 24, but these are containers
-		{small, free{CPUs: 12, Mem: 15, HDD: 222}, "4 GiB more memory"},
+		{vm, free{CPUs: 24, Mem: 88, HDD: 670, VMs: true}, ""},
+		{r.Nodes[1], free{CPUs: 24, Mem: 82, HDD: 656}, "virtualization, 6 GiB more memory, 14 GiB more disk"},
+		{small, free{CPUs: 12, Mem: 9, HDD: 94}, ""}, // the cap is 6, but this is a container
+		{small, free{CPUs: 12, Mem: 5, HDD: 94}, "4 GiB more memory"},
 	} {
 		if s := short(r, c.m, c.f); s != c.want {
 			t.Errorf("%s with %.0f GiB: %q, want %q", c.m.Name, c.f.Mem, s, c.want)
 		}
 	}
-	if a, b := share(r, vm, 24), share(r, spare, 8); a != .5 || b != 1 {
+	if a, b := share(r, vm, 33), share(r, spare, 8); a != .5 || b != 1 {
 		t.Errorf("core shares %.2f and %.2f, want 0.50 and 1.00", a, b)
 	}
 	if f, err := parse("16\n33554432\n1048576\naarch64\nvm\n"); err != nil || f.Mem != 32 || f.HDD != 1 || f.CPUs != 16 || !f.VMs {

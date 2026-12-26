@@ -23,7 +23,45 @@ import (
 // limits prints what the sandbox really has. inner is the cgroup in a VM.
 const limits = `g=/sys/fs/cgroup; [ -d $g/ahbs ] && g=$g/ahbs
 echo "cpu $(cat $g/cpu.max)"; echo "memory $(cat $g/memory.max)"; echo "disk $(df -Pk /work | awk 'NR==2{print $4}')"; echo "kvm $([ -e /dev/kvm ] && echo yes || echo no)"
+echo "graphics $(cat $g/dmem.max 2>/dev/null | tr '\n' ' ')$(ls /dev/dri 2>/dev/null | tr '\n' ' ')"
 echo "host $(hostname) $(nproc)"`
+
+// graphics runs where sessions get a graphics card. A drawing in software is
+// not enough there.
+const graphics = `t "graphics card" sh -c 'vulkaninfo --summary 2>/dev/null | grep -qE "deviceType.*(DISCRETE|INTEGRATED|VIRTUAL)_GPU"'
+`
+
+// laboratory runs where sessions start the four machines. It does what the
+// hidden checks rely on, and takes about a minute.
+const laboratory = `lab() { command lab "$@" || { echo "FAIL lab $*"; exit 1; }; }
+gone() { if command lab "$@" >/dev/null 2>&1; then echo "FAIL lab $* should not work"; exit 1; fi; }
+( lab up
+[ "$(lab run all -- sh -c '. /etc/os-release; echo $ID' | sort | tr -d ' \n')" = "alpine|alpinearch|archcentos|centosubuntu|ubuntu" ] || echo "FAIL the machines are not the four distributions"
+lab run centos -- ping -c1 -W3 arch >/dev/null
+lab cut centos,alpine ubuntu,arch
+gone run centos -- ping -c1 -W2 arch
+lab run centos -- ping -c1 -W3 alpine >/dev/null
+lab join
+lab run centos -- ping -c1 -W3 arch >/dev/null
+lab clock arch +3h
+[ $(( $(lab run arch -- date +%s) - $(date +%s) )) -gt 10000 ] || echo "FAIL a clock did not move"
+lab run ubuntu -- sh -c 'echo kept > /root/kept; sync'
+lab kill ubuntu; gone run ubuntu -- true; lab up ubuntu
+[ "$(lab run ubuntu -- cat /root/kept)" = kept ] || echo "FAIL a machine lost what was synced"
+printf '#!/bin/sh\nhostname > /root/started\n' > /tmp/start.sh
+lab copy /tmp/start.sh alpine:/root/start.sh
+lab run alpine -- cloud rent /root/start.sh | grep -q 10.77.0.15 || echo "FAIL cloud rent"
+lab run arch -- ping -c1 -W3 cloud >/dev/null
+[ "$(lab run ubuntu,cloud -- cat /etc/machine-id | sort -u -k3 | wc -l)" = 2 ] || echo "FAIL the rented machine is not one of its own"
+[ "$(lab run cloud -- cat /root/started)" = cloud ] || echo "FAIL the start script did not run"
+lab run alpine -- cloud return; gone run cloud -- true
+echo '{"steps": [{"spawn": {"name": "x", "steps": [{"run": "uname -r"}]}}, {"wait": ["x"]}, {"say": "Done."}]}' > /tmp/s.json
+lab copy /tmp/s.json centos:/tmp/s.json
+lab run -u dev centos -- agent start -id one -dir /tmp /tmp/s.json >/dev/null
+lab verify >/dev/null
+lab stop
+echo "ok   lab" ) 2>&1
+`
 
 // probes run as the agent. Each prints ok or what is wrong.
 const probes = `t() { ( name=$1; shift; if out=$(timeout 45 bash -c 'no() { ! "$@" >/dev/null 2>&1; }; "$@"' - "$@" 2>&1); then echo "ok   $name"; else echo "FAIL $name: $(echo "$out" | tail -2 | tr '\n' ' ')"; fi ) & }
@@ -41,7 +79,6 @@ t "other models refused" sh -c '[ "$(curl -s -m 20 -o /dev/null -w "%{http_code}
 t "box is private" no ls /var/ahbs /run/ahbs
 t "browser" chromium --headless --no-sandbox --disable-gpu --dump-dom about:blank
 t "Codex trusts the clock" python3 -c "$TRUST"
-wait
 `
 
 // trust asks Codex, run the way T3 Code runs it, whether it accepts the hooks.
@@ -86,7 +123,7 @@ func (l *launcher) check(ctx context.Context) error {
 		for i := range n.AtOnce {
 			if i == 0 || l.full {
 				m := l.Models[i%len(l.Models)]
-				slots = append(slots, round.Slot{ID: fmt.Sprintf("check-%s-%d", n.Name, i+1), On: n, Model: m, Language: "rust", Program: l.Programs[0], Repeat: 1})
+				slots = append(slots, round.Slot{ID: fmt.Sprintf("check-%s-%d", n.Name, i+1), On: n, Model: m, Language: "rust", Program: l.program(n), Repeat: 1})
 			}
 		}
 	}
@@ -124,7 +161,14 @@ func (l *launcher) check(ctx context.Context) error {
 			return err
 		}
 		s.say("%s", strings.ReplaceAll(out, "\n", ", "))
-		out, err = output(s.agent(ctx, "env", "TRUST="+trust, "bash", "-c", probes))
+		test := probes + "wait\n"
+		if slot.Program.GPUGiB > 0 {
+			test = probes + graphics + "wait\n"
+		}
+		if slot.Program.KVM {
+			test = probes + laboratory + "wait\n"
+		}
+		out, err = output(s.agent(ctx, "env", "TRUST="+trust, "bash", "-c", test))
 		if !l.full || strings.Contains(out, "FAIL") {
 			fmt.Println(out)
 		}
@@ -150,11 +194,40 @@ func (l *launcher) check(ctx context.Context) error {
 		if _, err := output(s.agent(ctx, "/opt/ahbs/clock", "start", "-project", "/work/project")); err != nil {
 			return err
 		}
-		if _, err := s.ctl(ctx, "start?draft=1s&end=2s"); err != nil {
+		if _, err := s.ctl(ctx, "start?budget=12s"); err != nil {
 			return err
 		}
 		var st boxState
-		for range 40 {
+		if err := s.confirm(1); err != nil {
+			return err
+		}
+		// A waiting lead: what it left running must stand still, and its time too.
+		if st, err = s.ctl(ctx, "pause"); err != nil {
+			return err
+		}
+		const now = "cat /work/project/first"
+		was, _ := output(s.exec(ctx, "sh", "-c", now))
+		time.Sleep(3 * time.Second)
+		if is, err := output(s.exec(ctx, "sh", "-c", now)); err != nil || is != was {
+			return fmt.Errorf("the project changed while the lead waited: %s and %s, %v", was, is, err)
+		}
+		if _, err := s.ctl(ctx, "draft"); err != nil {
+			return err
+		}
+		for range 60 {
+			if st, err = s.status(ctx); err == nil && len(st.Copied) == 1 {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		used := st.Used
+		if st, err = s.ctl(ctx, "turn?n=2"); err != nil || st.Used-used > time.Second {
+			return fmt.Errorf("waiting was counted as work: %s, then %s, %v", used, st.Used, err)
+		}
+		if err := s.confirm(2); err != nil {
+			return err
+		}
+		for range 60 {
 			time.Sleep(time.Second)
 			if st, err = s.status(ctx); err == nil && len(st.Copied) == 2 {
 				break
@@ -181,6 +254,17 @@ func (l *launcher) check(ctx context.Context) error {
 	})
 }
 
+// program is the first one that the node builds, or could build as a spare.
+func (l *launcher) program(n round.Node) round.Program {
+	for _, p := range l.Programs {
+		if slices.ContainsFunc(n.Sets, func(s string) bool { return strings.HasPrefix(s, p.ID+"/") }) ||
+			len(n.Sets) == 0 && (!p.KVM || n.Sandbox == "vm") && (p.GPUGiB == 0 || n.GPU != "") {
+			return p
+		}
+	}
+	return round.Program{ID: l.Programs[0].ID}
+}
+
 // temporary makes a session that is not part of the round, in a fresh folder.
 func (l *launcher) temporary(ctx context.Context, slot round.Slot, key string) (*session, error) {
 	s, err := l.session(ctx, slot, key, true)
@@ -203,13 +287,14 @@ func (l *launcher) temporary(ctx context.Context, slot round.Slot, key string) (
 const question = `This is a short rehearsal. Do exactly these steps and nothing else.
 1. Run: date
 2. Start one subagent of yours that runs "uname -m" and reports the result.
-3. Run: date
-Then reply with the subagent's result and with how many minutes of planning time you have left. If you cannot know that, say UNKNOWN. Judges may send feedback afterwards. Do what it asks.`
+3. With the MCP server "docs", look up the library id of three.js.
+4. With the MCP server "browser", open data:text/html,<title>kingfisher</title> and read the title.
+Then reply with the results of steps 2, 3 and 4 and with how many minutes are left until your next turn. If something did not work, say UNKNOWN and why. Another message follows. Do what it asks.`
 
 const notes = "Rehearsal feedback: create the file answer.txt in the project with the single word heron in it. Nothing else is wrong.\n"
 
 // left matches an answer that can only come from the clock: a trial takes a
-// few of the 30 planning minutes.
+// few of the 30 minutes before the second turn.
 var left = regexp.MustCompile(`\b2\d\b`)
 
 // trial runs a session of a minute or two with every model, to see the whole
@@ -245,11 +330,17 @@ func (l *launcher) trial(ctx context.Context) error {
 		if err := os.WriteFile(filepath.Join(s.dir, "feedback.md"), []byte(notes), 0o600); err != nil {
 			return err
 		}
-		if err := s.fresh(live, question, 20*time.Second, 10*time.Minute); err != nil {
+		// The third turn never ends by itself, to see that it is stopped and that
+		// the lead can go on after it.
+		s.turns = []turn{{round.Turn{}, question}, {round.Turn{Judged: true}, "Second message.\n\n{{feedback}}"},
+			{round.Turn{Max: 40 * time.Second}, "Third message. Run this command and wait until it ends, however long it takes: sleep 1200"},
+			{round.Turn{}, "Last message. The sleep is not needed any more, so do not start it again. Put the word osprey into the file last.txt in the project."}}
+		s.grace = 5 * time.Second
+		if err := s.fresh(live, question, 10*time.Minute); err != nil {
 			return err
 		}
 		why, werr := s.watch(limit)
-		t, said, err := s.thread(ctx, 30)
+		_, said, err := s.thread(ctx, 30)
 		cerr := s.close(ctx, why)
 		if err := errors.Join(werr, err, cerr); err != nil {
 			return err
@@ -264,16 +355,18 @@ func (l *launcher) trial(ctx context.Context) error {
 		}
 		b, _ := os.ReadFile(filepath.Join(s.dir, "usage.json"))
 		json.Unmarshal(b, &u)
+		tools := strings.Contains(said, "mrdoob/three.js") && strings.Contains(said, "kingfisher")
 		seen := left.MatchString(said) && !strings.Contains(said, "UNKNOWN")
 		draft, _ := inside(filepath.Join(s.dir, "draft.tar.gz"), "project/answer.txt")
 		entry, _ := inside(filepath.Join(s.dir, "entry.tar.gz"), "project/answer.txt")
+		last, _ := inside(filepath.Join(s.dir, "entry.tar.gz"), "project/last.txt")
 		heard := strings.TrimSpace(draft) == "" && strings.TrimSpace(entry) == "heron"
-		s.say("%s after %s, clock understood: %t, feedback used: %t (%s), helpers: %d, $%.2f at API rates, models: %s\n%s", why, s.Worked,
-			seen, heard, s.Feedback, u.Helpers, u.Total.USD, strings.Join(models, " "), said)
+		s.say("%s after %s of work and %s free, clock understood: %t, MCP servers used: %t, feedback used: %t (%s), stopped at a limit and went on: %t, helpers: %d, $%.2f at API rates, models: %s\n%s", why, s.Worked,
+			s.Free, seen, tools, heard, s.Feedback, s.Halted == 1 && last != "", u.Helpers, u.Total.USD, strings.Join(models, " "), said)
 		if len(refused) > 0 {
 			s.say("refused requests: %s", strings.Join(refused, " "))
 		}
-		if t.Status != "completed" || !seen || !heard || u.Helpers == 0 || u.Total.USD == 0 {
+		if !seen || !heard || !tools || s.Free == "" || s.Halted != 1 || strings.TrimSpace(last) != "osprey" || u.Helpers == 0 || u.Total.USD == 0 {
 			return errors.New("the trial is not complete, see above")
 		}
 		return nil
