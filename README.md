@@ -123,6 +123,9 @@ Each entry gets a fresh sandbox on the node that built it, one after the other.
 First your checks run, then each AI judge gets a new copy. What they say is saved
 in `judged-TIME/` next to the entry.
 
+`launch scores` then writes `scores.csv`, `cells.csv` and `ratings.csv` to
+`results/`, for the PDF.
+
 `run` from your checks is started in the project as a user of its own, with `draft`
 or `entry` and the language as arguments. It prints one line of JSON for each check:
 
