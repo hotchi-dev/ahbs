@@ -1,0 +1,89 @@
+{
+ "title": "Sample with made-up numbers",
+ "author": "AHBS",
+ "compare": "model",
+ "memory_cap_mib": 8192,
+ "cpu_cap": 8,
+ "models": [
+  {
+   "id": "model-a",
+   "name": "Model Alpha",
+   "short": "Alpha"
+  },
+  {
+   "id": "model-b",
+   "name": "Model Beta",
+   "short": "Beta"
+  },
+  {
+   "id": "model-c",
+   "name": "Model Gamma",
+   "short": "Gamma"
+  },
+  {
+   "id": "model-d",
+   "name": "Model Delta",
+   "short": "Delta"
+  }
+ ],
+ "programs": [
+  {
+   "id": "infra",
+   "name": "Environment sync",
+   "short": "sync service",
+   "languages": [
+    "go",
+    "python",
+    "rust"
+   ],
+   "check": {
+    "name": "Hidden checks",
+    "phrase": "passed the hidden checks"
+   },
+   "app_run": "Start, sync the sample folder, exit.",
+   "raw_note": "Every number in this sample is made up."
+  },
+  {
+   "id": "route",
+   "name": "Route simulator",
+   "short": "simulator",
+   "languages": [
+    "typescript",
+    "rust",
+    "python"
+   ],
+   "check": {
+    "name": "Hidden maps",
+    "phrase": "finished every hidden map"
+   },
+   "app_run": "Plan the supplied trip."
+  }
+ ],
+ "details": [
+  {
+   "title": "Design",
+   "points": [
+    "Every number in this sample is made up. It shows the format and nothing else.",
+    "4 lead models × 3 languages × 2 programs × 3 runs, all at High effort. Leads could call helper agents.",
+    "Hidden checks: say here what they do, who wrote them, and what open and failed mean."
+   ]
+  },
+  {
+   "title": "Incidents",
+   "points": [
+    "List anything that favoured or hurt some runs, with the record that shows it."
+   ]
+  },
+  {
+   "title": "Limits",
+   "break": true,
+   "points": [
+    "Three runs per combination. Sessions on one node shared its cores.",
+    "Languages of the third route run were built on two nodes, so that run is not in the language test."
+   ]
+  }
+ ],
+ "forbid": [
+  "example-private-name"
+ ]
+}

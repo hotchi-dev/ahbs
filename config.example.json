@@ -1,0 +1,9 @@
+{
+  "nodes": [
+    {"name": "workstation", "sandbox": "vm", "at_once": 6, "keep_gib": 8, "sets": ["infra/1", "infra/2", "infra/3"]},
+    {"name": "server", "ssh": "server", "sandbox": "pod", "at_once": 8, "keep_gib": 12, "sets": ["route/1", "route/2"]},
+    {"name": "mini-pc", "ssh": "mini-pc", "disk": "/mnt/ssd", "sandbox": "container", "at_once": 3, "keep_gib": 4, "sets": ["route/3/python", "route/3/typescript"]},
+    {"name": "laptop", "ssh": "laptop", "sandbox": "container", "at_once": 1, "keep_gib": 6, "sets": ["route/3/rust"]},
+    {"name": "spare", "ssh": "spare", "sandbox": "container", "at_once": 1, "keep_gib": 4, "sets": []}
+  ]
+}

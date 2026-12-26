@@ -1,0 +1,8 @@
+This adapted skill directory is licensed under Creative Commons
+Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Based on the Property-Based Testing skill by Trail of Bits, distributed at
+https://github.com/trailofbits/skills/tree/149d7b21f4067765b82e67029730b42d228ef4b4/plugins/property-based-testing
+under CC BY-SA 4.0. This adaptation condenses and reorganizes the workflow and
+references, adds Hotchi verification guidance, and omits plugin packaging.

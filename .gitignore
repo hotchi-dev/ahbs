@@ -1,0 +1,11 @@
+# Your machines and anything else about your own setup. Copy
+# config.example.json to config.local.json and edit that.
+*.local.json
+*.local.yaml
+.env*
+
+# Results and raw records never belong in this repository.
+/results/
+*.pdf
+pages/
+/bin/

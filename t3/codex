@@ -1,0 +1,4 @@
+#!/bin/sh
+# T3 Code starts Codex itself, so set this file as the Codex binary path. The
+# flag lets the clock hook run without someone approving it in each sandbox.
+exec "${AHBS_CODEX:-/opt/t3/bin/codex}" --dangerously-bypass-hook-trust "$@"

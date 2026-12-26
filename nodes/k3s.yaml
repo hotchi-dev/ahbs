@@ -1,0 +1,69 @@
+# Limits for sessions that run as pods on a Kubernetes cluster. Review them
+# against your own cluster first. If a node is tainted, add a toleration to the
+# pods. Rented servers usually cannot start VMs, so give such nodes route sets.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ahbs
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: ahbs
+automountServiceAccountToken: false
+---
+# Lower than everything else, and never evicts anything.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: ahbs-run
+value: -200
+preemptionPolicy: Never
+description: Benchmark runs. First to go when a node is short of memory.
+---
+# Eight sessions. Each asks for 1 core and 5 GiB, and may use 8 cores, 8 GiB and
+# 64 GiB of disk. When a node runs short, everything else on it keeps its share
+# and the benchmark is evicted first.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: ahbs-budget
+  namespace: ahbs
+spec:
+  hard:
+    pods: "8"
+    requests.cpu: "8"
+    limits.cpu: "64"
+    requests.memory: 40Gi
+    limits.memory: 64Gi
+    limits.ephemeral-storage: 512Gi
+    services: "0"
+    persistentvolumeclaims: "0"
+---
+# Agents reach the public internet over HTTPS and no private network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ahbs-internet-only
+  namespace: ahbs
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+      ports:
+        - {protocol: TCP, port: 443}

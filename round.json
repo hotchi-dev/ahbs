@@ -1,0 +1,18 @@
+{
+  "hours": 4,
+  "repeats": 3,
+  "changeover_min": 15,
+  "cpus": 8,
+  "memory_gib": 8,
+  "disk_gib": 64,
+  "programs": [
+    {"id": "route", "languages": ["typescript", "rust", "python"]},
+    {"id": "infra", "languages": ["go", "python", "rust"], "kvm": true}
+  ],
+  "models": [
+    {"id": "gpt-6.3-astra", "short": "astra", "provider": "codex", "option": "reasoningEffort", "effort": "high"},
+    {"id": "claude-opus-5-6", "short": "opus", "provider": "claudeAgent", "option": "effort", "effort": "high"},
+    {"id": "claude-sonnet-5-6", "short": "sonnet", "provider": "claudeAgent", "option": "effort", "effort": "high"},
+    {"id": "gemini-4-neon", "short": "neon", "provider": "antigravity", "option": "thought_level", "effort": "high"}
+  ]
+}
