@@ -19,6 +19,6 @@
     "astra": ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
     "opus": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
     "sonnet": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
-    "neon": ["gemini-4-neon", "gemini-4-hydrogen"]
+    "neon": ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
   }
 }

@@ -12,11 +12,14 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,7 +37,7 @@ func main() {
 		fail(errors.New("usage: clock start|hook|config|status|app|usage|code"))
 	}
 	home, _ := os.UserHomeDir()
-	c := clock{dir: env("AHBS_STATE", "/tmp/ahbs-clock"), cgroup: env("AHBS_CGROUP", "/sys/fs/cgroup"), home: env("AHBS_HOME", home), turns: env("AHBS_TURN", "/opt/ahbs/turn.json"), now: time.Now}
+	c := clock{dir: env("AHBS_STATE", "/tmp/ahbs-clock"), cgroup: env("AHBS_CGROUP", "/sys/fs/cgroup"), home: env("AHBS_HOME", home), turns: env("AHBS_TURN", "/opt/ahbs/turn.json"), box: env("AHBS_BOX", "http://127.0.0.1:8317"), now: time.Now}
 	arg := ""
 	if len(os.Args) > 2 {
 		arg = os.Args[2]
@@ -155,6 +158,7 @@ const fullEvery = 5 * time.Minute
 type clock struct {
 	dir, cgroup, home string
 	turns             string // where the sandbox keeps the lead's turn
+	box               string // where it hears about calls to MCP servers
 	now               func() time.Time
 }
 
@@ -238,8 +242,10 @@ type event struct {
 	NameAG string                          `json:"hookEventName"`
 	Agent  string                          `json:"agent_id"`
 	Tool   string                          `json:"tool_name"`
+	Use    string                          `json:"tool_use_id"`
 	Input  struct{ Model, Command string } `json:"tool_input"`
 	ToolAG struct {
+		ID   string
 		Name string
 		Args struct {
 			Server string `json:"ServerName"`
@@ -247,6 +253,34 @@ type event struct {
 	} `json:"toolCall"`
 	Conv     string `json:"conversationId"`
 	RootConv string `json:"rootConversationId"`
+}
+
+// server is the MCP server that a tool belongs to, or nothing.
+func (e event) server() string {
+	if rest, ok := strings.CutPrefix(e.Tool, "mcp__"); ok {
+		name, _, _ := strings.Cut(rest, "__")
+		return name
+	}
+	return e.ToolAG.Args.Server
+}
+
+// report tells the sandbox that a call to an MCP server begins or has ended. Its
+// time is not work. Without an answer the time counts, and nothing else happens.
+func (c clock) report(e event, ended bool) {
+	if c.box == "" || !round.Listed(e.server()) {
+		return
+	}
+	q := url.Values{"id": {cmp.Or(e.Use, e.ToolAG.ID, e.Agent+" "+e.server())}, "server": {e.server()}}
+	if ended {
+		q.Set("ended", "1")
+	}
+	web := http.Client{Timeout: time.Second, Transport: &http.Transport{}} // which asks no proxy
+	r, err := web.Post(c.box+round.CallPath+"?"+q.Encode(), "", nil)
+	if err != nil {
+		c.log("errors.log", err.Error())
+		return
+	}
+	r.Body.Close()
 }
 
 // commits says whether a tool call only saves the work.
@@ -291,10 +325,15 @@ func (c clock) hook(harness string, in io.Reader, out io.Writer) error {
 			}
 		} else if strings.Contains(e.Tool+e.ToolAG.Name, "t3-code") || e.ToolAG.Args.Server == "t3-code" {
 			why = "The tools of T3 Code itself are not part of this event. Use your own subagents and the browser and docs servers."
+		} else if e.server() != "" && !round.Listed(e.server()) {
+			why = "Every contestant has the same two MCP servers, browser and docs. Others are not part of this event."
 		} else if harness == "claude" && (e.Tool == "Agent" || e.Tool == "Task") && !slices.ContainsFunc(claudeHelpers, func(m string) bool {
 			return m == e.Input.Model || m != "" && strings.HasPrefix(e.Input.Model, "claude-"+m)
 		}) {
 			why = "Helpers in this event are limited to Opus, Sonnet and Haiku."
+		}
+		if why == "" {
+			c.report(e, false)
 		}
 		switch {
 		case harness == "antigravity" && why == "":
@@ -305,6 +344,16 @@ func (c clock) hook(harness string, in io.Reader, out io.Writer) error {
 			return send(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": name, "permissionDecision": "deny", "permissionDecisionReason": why}})
 		}
 		return nil
+	}
+
+	if name == "PostToolUse" || name == "PostToolUseFailure" {
+		c.report(e, true)
+		switch harness {
+		case "claude": // PostToolBatch speaks for all calls of a turn
+			return nil
+		case "antigravity":
+			return send(map[string]any{})
+		}
 	}
 
 	// Codex fires once per tool call. Parallel calls belong to one turn, so

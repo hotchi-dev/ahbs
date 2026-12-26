@@ -39,7 +39,7 @@ var Pinned = func() Rates {
 	return r
 }()
 
-var variant = regexp.MustCompile(`-(extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial)$`)
+var variant = regexp.MustCompile(`-(extra-low|low|medium|high|xhigh|tiered|control|thinking|agent|orchestrator|trial)$`)
 var dated = regexp.MustCompile(`-20\d{6}$`)
 
 // canonical turns a harness's model name into the published id.

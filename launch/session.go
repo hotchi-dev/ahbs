@@ -742,6 +742,9 @@ func (s *session) collect(ctx context.Context) (short bool, err error) {
 			return false, err
 		}
 	}
+	if err := s.fetch(ctx, s.path("calls.jsonl"), "sh", "-c", "cat /var/ahbs/calls.jsonl 2>/dev/null || true"); err != nil {
+		return false, err
+	}
 	s.Notes = nil
 	for _, e := range st.Errors {
 		s.Notes = append(s.Notes, "box: "+e)

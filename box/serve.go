@@ -48,6 +48,7 @@ type State struct {
 	Errors  []string      `json:",omitempty"`
 	Judging bool          // the judges are in the sandbox
 	NoDraft bool          // it could not be copied
+	Calls   time.Duration // spent in calls to MCP servers, which is free
 	T3Exits int           // times T3 Code had to be started again
 	Linked  bool          // the launcher is connected
 }
@@ -64,6 +65,7 @@ type box struct {
 	tasks  sync.WaitGroup // copies and the end, which run on the side
 	start  sync.Once      // T3 Code
 	server atomic.Int64   // its process
+	calls  calls          // to MCP servers
 	clock  sync.Mutex     // held while the lead's work begins or ends
 }
 
@@ -286,12 +288,18 @@ func (b *box) RoundTrip(r *http.Request) (*http.Response, error) {
 func (b *box) models() http.Handler {
 	pass := b.launcher("models")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == round.CallPath {
+			b.call(w, r)
+			return
+		}
 		if s := b.get(); s.Started != nil && s.Work == nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			io.WriteString(w, `{"error":{"type":"permission_error","message":"This turn is over. The next one comes with its own message."}}`)
 			return
 		}
+		b.calls.think(1)
+		defer b.calls.think(-1)
 		pass.ServeHTTP(w, r)
 	})
 }
@@ -653,6 +661,7 @@ func (b *box) times(ctx context.Context) {
 		}
 		s, now := b.get(), time.Now()
 		if s.Work == nil || s.Stopped {
+			b.calls.forget()
 			continue
 		}
 		if s.Held { // nothing counts yet, so nothing can end
@@ -660,6 +669,12 @@ func (b *box) times(ctx context.Context) {
 				b.pause(false)
 			}
 			continue
+		}
+		if d := b.calls.take(now); d > 0 {
+			b.spare(d)
+			if s = b.get(); s.Work == nil || s.Stopped {
+				continue
+			}
 		}
 		if s.used(now) >= s.Budget {
 			b.tasks.Go(b.finish)

@@ -217,6 +217,7 @@ func measure(root string) (size, error) {
 func config(harness, bin string) ([]byte, error) {
 	run := map[string]any{"type": "command", "command": bin + " hook " + harness, "timeout": 10}
 	all := []any{map[string]any{"hooks": []any{run}}}
+	calls := []any{map[string]any{"matcher": "mcp__.*", "hooks": []any{run}}} // to MCP servers
 	var v any
 	switch harness {
 	case "claude": // /etc/claude-code/managed-settings.json
@@ -224,7 +225,8 @@ func config(harness, bin string) ([]byte, error) {
 		for _, s := range round.MCP {
 			only = append(only, map[string]string{"serverName": s.Name})
 		}
-		v = map[string]any{"allowedMcpServers": only, "hooks": map[string]any{"UserPromptSubmit": all, "PostToolBatch": all, "SubagentStart": all, "PreToolUse": all}}
+		v = map[string]any{"allowedMcpServers": only, "hooks": map[string]any{"UserPromptSubmit": all, "PostToolBatch": all, "SubagentStart": all, "PreToolUse": all,
+			"PostToolUse": calls, "PostToolUseFailure": calls}}
 	case "codex": // /etc/codex/requirements.toml
 		out := fmt.Sprintf("[hooks]\nmanaged_dir = %q\n", filepath.Dir(bin))
 		for _, e := range []string{"UserPromptSubmit", "PostToolUse", "SubagentStart", "PreToolUse"} {
@@ -240,7 +242,8 @@ func config(harness, bin string) ([]byte, error) {
 		return []byte(out), nil
 	case "antigravity": // hooks.json in the config folder T3 Code gives it
 		v = map[string]any{"ahbs-clock": map[string]any{"PreInvocation": []any{run},
-			"PreToolUse": []any{map[string]any{"matcher": ".*", "hooks": []any{run}}}}}
+			"PreToolUse":  []any{map[string]any{"matcher": ".*", "hooks": []any{run}}},
+			"PostToolUse": []any{map[string]any{"matcher": ".*", "hooks": []any{run}}}}}
 	default:
 		return nil, fmt.Errorf("unknown harness %q: want claude, codex or antigravity", harness)
 	}

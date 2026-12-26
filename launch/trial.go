@@ -297,6 +297,9 @@ const notes = "Rehearsal feedback: create the file answer.txt in the project wit
 // few of the 30 minutes before the second turn.
 var left = regexp.MustCompile(`\b2\d\b`)
 
+// unknown is a step that did not work. "There are no UNKNOWNs" is not one.
+var unknown = regexp.MustCompile(`\bUNKNOWN\b`)
+
 // trial runs a session of a minute or two with every model, to see the whole
 // path work: provider, T3 Code, clock, helpers, draft, feedback, entry, token
 // count and saving.
@@ -356,17 +359,20 @@ func (l *launcher) trial(ctx context.Context) error {
 		b, _ := os.ReadFile(filepath.Join(s.dir, "usage.json"))
 		json.Unmarshal(b, &u)
 		tools := strings.Contains(said, "mrdoob/three.js") && strings.Contains(said, "kingfisher")
-		seen := left.MatchString(said) && !strings.Contains(said, "UNKNOWN")
+		var st boxState // it has what the calls to these servers took
+		b, _ = os.ReadFile(s.path("state.json"))
+		json.Unmarshal(b, &st)
+		seen := left.MatchString(said) && !unknown.MatchString(said)
 		draft, _ := inside(filepath.Join(s.dir, "draft.tar.gz"), "project/answer.txt")
 		entry, _ := inside(filepath.Join(s.dir, "entry.tar.gz"), "project/answer.txt")
 		last, _ := inside(filepath.Join(s.dir, "entry.tar.gz"), "project/last.txt")
 		heard := strings.TrimSpace(draft) == "" && strings.TrimSpace(entry) == "heron"
-		s.say("%s after %s of work and %s free, clock understood: %t, MCP servers used: %t, feedback used: %t (%s), stopped at a limit and went on: %t, helpers: %d, $%.2f at API rates, models: %s\n%s", why, s.Worked,
-			s.Free, seen, tools, heard, s.Feedback, s.Halted == 1 && last != "", u.Helpers, u.Total.USD, strings.Join(models, " "), said)
+		s.say("%s after %s of work and %s free, clock understood: %t, MCP servers used: %t (%s, free), feedback used: %t (%s), stopped at a limit and went on: %t, helpers: %d, $%.2f at API rates, models: %s\n%s", why, s.Worked,
+			s.Free, seen, tools, st.Calls.Round(time.Millisecond), heard, s.Feedback, s.Halted == 1 && last != "", u.Helpers, u.Total.USD, strings.Join(models, " "), said)
 		if len(refused) > 0 {
 			s.say("refused requests: %s", strings.Join(refused, " "))
 		}
-		if !seen || !heard || !tools || s.Free == "" || s.Halted != 1 || strings.TrimSpace(last) != "osprey" || u.Helpers == 0 || u.Total.USD == 0 {
+		if !seen || !heard || !tools || st.Calls == 0 || s.Free == "" || s.Halted != 1 || strings.TrimSpace(last) != "osprey" || u.Helpers == 0 || u.Total.USD == 0 {
 			return errors.New("the trial is not complete, see above")
 		}
 		return nil

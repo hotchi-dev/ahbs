@@ -149,6 +149,6 @@ Counted only when the core works, in this order:
 | Claude Code, Codex, Pi and OpenCode themselves, with a scripted model | whether a session and its subagents resume on another machine and finish |
 | A new skill, instruction or tool on one machine | seconds until a session on each of the others uses it, versions found |
 | Credentials planted in the agents' folders | copies found elsewhere |
-| One hour with ten waiting sessions | memory, CPU and network of the tool on each machine |
+| Ten sessions that wait, for one to five minutes | memory, CPU and network of the tool on each machine |
 
 One step that runs twice fails the first check, however fast the tool is.

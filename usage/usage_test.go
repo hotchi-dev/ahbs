@@ -173,12 +173,12 @@ func TestParseRejectsDamage(t *testing.T) {
 
 // Every model a lead or helper may use needs a full rate.
 func TestRatesCoverTheRound(t *testing.T) {
-	for _, m := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gemini-4-neon", "gemini-4-hydrogen"} {
+	for _, m := range []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"} {
 		if r := Pinned.Models[m]; r.Input <= 0 || r.CacheRead <= 0 || r.Output <= r.Input {
 			t.Errorf("%s: %+v", m, r)
 		}
 	}
-	for in, want := range map[string]string{"claude-opus-5-6[1m]": "claude-opus-5-6", "openai/gpt-6.2-sol": "gpt-6.2-sol", "Gemini 4 Neon (High)": "gemini-4-neon", "claude-haiku-5-5-20260901": "claude-haiku-5-5"} {
+	for in, want := range map[string]string{"claude-opus-5-6[1m]": "claude-opus-5-6", "openai/gpt-6.2-sol": "gpt-6.2-sol", "Gemini 4 Neon (High)": "gemini-4-neon", "gemini-4-neon-xhigh": "gemini-4-neon", "gemini-3.8-flash-medium": "gemini-3.8-flash", "claude-haiku-5-5-20260901": "claude-haiku-5-5"} {
 		if got := canonical(in); got != want {
 			t.Errorf("canonical(%q) = %q, want %q", in, got, want)
 		}

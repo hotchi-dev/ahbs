@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -412,5 +414,54 @@ func TestConfig(t *testing.T) {
 	}
 	if _, err := config("cursor", "x"); err == nil {
 		t.Error("accepted an unknown harness")
+	}
+}
+
+// Calls to the browser and the docs are reported when they begin and end, under
+// one name, by every harness. Other servers and tools are not.
+func TestCallsAreReported(t *testing.T) {
+	c, at := fixture(t)
+	var got []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.String())
+	}))
+	defer s.Close()
+	c.box = s.URL
+	ag := func(event, server string) string {
+		return `{"hookEventName":"` + event + `","toolCall":{"id":"7","name":"mcp_tool","args":{"ServerName":"` + server + `"}}}`
+	}
+	own := func(event, tool string) string {
+		return `{"hook_event_name":"` + event + `","tool_name":"` + tool + `","tool_use_id":"7"}`
+	}
+	for h, in := range map[string][2]string{
+		"claude":      {own("PreToolUse", "mcp__browser__browser_click"), own("PostToolUseFailure", "mcp__browser__browser_click")},
+		"codex":       {own("PreToolUse", "mcp__browser__browser_click"), own("PostToolUse", "mcp__browser__browser_click")},
+		"antigravity": {ag("PreToolUse", "browser"), ag("PostToolUse", "browser")},
+	} {
+		got = nil
+		first, second := c.ask(t, h, in[0]), c.ask(t, h, in[1])
+		if len(got) != 2 || got[0] != "POST "+round.CallPath+"?id=7&server=browser" || got[1] != "POST "+round.CallPath+"?ended=1&id=7&server=browser" {
+			t.Errorf("%s: %q", h, got)
+		}
+		if strings.Contains(first, "deny") || h == "antigravity" && second != "{}\n" || h == "claude" && second != "" {
+			t.Errorf("%s: %q %q", h, first, second)
+		}
+	}
+	got = nil
+	for h, in := range map[string]string{"claude": own("PreToolUse", "mcp__memory__store"), "codex": own("PreToolUse", "mcp__memory__store"), "antigravity": ag("PreToolUse", "memory")} {
+		if s := c.ask(t, h, in); !strings.Contains(s, `"deny"`) {
+			t.Errorf("%s may use a server of its own: %q", h, s)
+		}
+	}
+	c.ask(t, "claude", own("PreToolUse", "Bash"))
+	at(4 * time.Hour)
+	c.ask(t, "claude", own("PreToolUse", "mcp__docs__query-docs"))
+	if len(got) != 0 {
+		t.Errorf("reported: %q", got)
+	}
+	at(time.Minute)
+	c.box = "http://127.0.0.1:1"
+	if s := c.ask(t, "claude", own("PreToolUse", "mcp__docs__query-docs")); s != "" {
+		t.Errorf("without a sandbox: %q", s)
 	}
 }

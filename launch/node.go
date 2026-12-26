@@ -528,7 +528,7 @@ type boxState struct {
 	T3, Stopped, Linked, Halted, NoDraft bool
 	Held, Broken, Judging                bool
 	Started, Work, Paused, Ended         *time.Time
-	Used                                 time.Duration
+	Used, Calls                          time.Duration
 	Copied, Errors                       []string
 	T3Exits                              int
 	round.Now

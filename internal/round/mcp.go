@@ -1,5 +1,7 @@
 package round
 
+import "slices"
+
 // Server is an MCP server that every session has.
 type Server struct {
 	Name, What string
@@ -13,4 +15,12 @@ type Server struct {
 var MCP = []Server{
 	{Name: "browser", What: "opens pages in Chromium, clicks, types, takes screenshots and reads the console", Command: "/usr/local/bin/playwright-mcp", Args: []string{"--config", "/opt/ahbs/browser.json"}},
 	{Name: "docs", What: "finds current documentation of public libraries (Context7)", URL: "https://mcp.context7.com/mcp"},
+}
+
+// CallPath is where the clock reports calls to these servers, on the port for models.
+const CallPath = "/ahbs/call"
+
+// Listed says whether a server is one that every session has.
+func Listed(name string) bool {
+	return slices.ContainsFunc(MCP, func(s Server) bool { return s.Name == name })
 }
