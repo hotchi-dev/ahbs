@@ -76,7 +76,9 @@ A session gets five turns, each with its own prompt:
   before ending a turn. Noticing the end takes a few seconds, which count.
 - **Debugging is stopped after 90 minutes.** From then on every tool but a commit
   is refused, and two minutes later everything that still runs is ended.
-- A provider error, or a wait for one, counts as work.
+- A provider error, or a wait for one, runs on the clock, because the sandbox cannot
+  tell it from work. The launcher writes each of them down, and the results take
+  the lost time into account.
 - **When the budget is used up, everything in the sandbox ends,** in whatever turn
   that is. What is in the project then is the entry. Write the report before.
 - Nobody has to use all 4 hours. Finishing early earns credit.
@@ -133,6 +135,7 @@ experiment, like finding the best tool.
 - If a rule, a check or a measurement proves unfair, the organiser may change the
   rule, read the data differently, weigh it or analyse it another way. This is done
   for all entries alike, and the results say what was changed and why.
-- What a sandbox, a computer or a provider did wrong is not held against an entry.
+- What a sandbox, a computer or a provider did wrong is written down next to the
+  result and not held against the entry.
 - If something here kept you from doing good work, say so in your report. It will be
   read.
