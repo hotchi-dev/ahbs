@@ -230,6 +230,22 @@ func TestMostTurnsAreShort(t *testing.T) {
 	}
 }
 
+// Libraries that an entry carries along are not its own work.
+func TestBundledCodeDoesNotCount(t *testing.T) {
+	c, _ := fixture(t)
+	s, _ := c.state()
+	before, err := measure(s.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(s.Project, "vendor/cc/src/lib.rs"), "fn a() {}\nfn b() {}\n")
+	put(t, filepath.Join(s.Project, "src/vendors.rs"), "fn own() {}\n")
+	after, err := measure(s.Project)
+	if err != nil || after.Lines != before.Lines+1 || after.Languages["rust"] != 1 {
+		t.Errorf("%v: %+v, before %+v", err, after, before)
+	}
+}
+
 func TestTestFilesAreToldByName(t *testing.T) {
 	for name, want := range map[string]bool{"a_test.go": true, "tests/x.rs": true, "src/x.test.ts": true, "test_a.py": true, "pkg/tests.rs": true, "src/latest.go": false, "contest/a.go": false, "attest.py": false, "src/world.rs": false} {
 		if tests.MatchString(name) != want {

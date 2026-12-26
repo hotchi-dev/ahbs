@@ -89,7 +89,7 @@ func (c clock) app(args []string) (int, error) {
 }
 
 // watch writes down what the program and its children hold while it runs, first
-// four times a second and then every second, so that memory can be set against
+// many times a second and later every second, so that memory can be set against
 // what the program was doing and not only its peak is known.
 func (c clock) watch(a app, ended chan struct{}) {
 	name := fmt.Sprintf("app-%d-%d.csv", a.Started.Unix(), a.PID)
@@ -105,6 +105,9 @@ func (c clock) watch(a app, ended chan struct{}) {
 		wait := time.Second
 		if t < 10*time.Second {
 			wait = time.Second / 4
+		}
+		if t < time.Second { // many runs are shorter than that
+			wait = time.Second / 20
 		}
 		if t > time.Hour {
 			wait = 10 * time.Second
