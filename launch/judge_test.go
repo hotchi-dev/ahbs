@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,6 +81,57 @@ Works:
 }
 
 // The draft arrives, the judges are called once, and the lead gets what they say.
+// Judges get documents without the names of models, also in the history.
+func TestBlank(t *testing.T) {
+	d := t.TempDir()
+	files := map[string][2]string{
+		"PLAN.md":           {"data (Sonnet), physics (Opus 5.6); claude-opus-5-6, GPT-6.3-astra and Gemini 3.8 Flash\n", "data (a model), physics (a model); a model, a model and a model\n"},
+		"docs/a b.md":       {"Terra asked gemini-4-neon.\n", "a model asked a model.\n"},
+		"docs/apps.md":      {"Claude Code reads ~/.claude/CLAUDE.md, Codex 0.180.0 and gemini do not. terra solid neonate\n", ""},
+		"x_test.go":         {"var model = \"claude-opus-5-6\"\n", ""},
+		"tasks/README.md":   {"Opus\n", ""},
+		"RULES.md":          {"| Neon |\n", ""},
+		"node_modules/x.md": {"Astra\n", ""},
+	}
+	for n, f := range files {
+		os.MkdirAll(filepath.Dir(filepath.Join(d, n)), 0o755)
+		os.WriteFile(filepath.Join(d, n), []byte(f[0]), 0o640)
+	}
+	os.Symlink("PLAN.md", filepath.Join(d, "link.md"))
+	sh := func(script string) string {
+		c := exec.Command("sh", "-c", script)
+		c.Dir = d
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return string(out)
+	}
+	sh(`git init -q . && git add -A && git -c user.name=x -c user.email=x@example.invalid commit -qm "by Opus"`)
+	run := strings.Replace(blank, "/judge/project", "'"+d+"'", 1)
+	if got := strings.Fields(strings.ReplaceAll(sh(run), "a b", "a_b")); len(got) != 2 || !slices.Contains(got, "./PLAN.md") || !slices.Contains(got, "./docs/a_b.md") {
+		t.Errorf("changed %q", got)
+	}
+	for n, f := range files {
+		want := cmp.Or(f[1], f[0])
+		if b, _ := os.ReadFile(filepath.Join(d, n)); string(b) != want {
+			t.Errorf("%s is %q, want %q", n, b, want)
+		}
+	}
+	if i, err := os.Lstat(filepath.Join(d, "link.md")); err != nil || i.Mode()&os.ModeSymlink == 0 {
+		t.Error("a link became a file")
+	}
+	if i, _ := os.Stat(filepath.Join(d, "PLAN.md")); i.Mode().Perm() != 0o640 {
+		t.Errorf("mode %v", i.Mode())
+	}
+	if h := sh(`git log -p --all -- . ':!tasks' ':!RULES.md' ':!x_test.go' ':!node_modules'; git status --porcelain`); strings.Contains(h, "Opus") || !strings.Contains(h, "The entry") {
+		t.Errorf("the history has the names: %s", h)
+	}
+	if again := sh(run); again != "" {
+		t.Errorf("the second time it changed %s", again)
+	}
+}
+
 func TestTheJudgesAreAsked(t *testing.T) {
 	s := court(t)
 	s.after(4*time.Hour, 3, false)

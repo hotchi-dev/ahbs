@@ -205,6 +205,15 @@ func (s *session) hear(ctx context.Context, p plan, lines []byte) (map[string]op
 		if err := s.enter(ctx, p); err != nil {
 			return said, err
 		}
+		if p.from == "entry" { // drafts are advice, and were judged as they are from the first wave on
+			names, err := output(s.asJudge(ctx, "sh", "-c", blank))
+			if err != nil {
+				return said, fmt.Errorf("hide the names of models: %w", err)
+			}
+			if err := s.keep(p, "blanked.txt", []byte(names)); err != nil {
+				return said, err
+			}
+		}
 		if given != nil {
 			if err := s.write(ctx, bytes.NewReader(given), boxBin, "judge", "tar", "-x", "-C", "/judge", "-f", "-"); err != nil {
 				return said, err
@@ -249,6 +258,23 @@ const mentions = `cd /judge/project && grep -rIlE '/judge/|opinion\.json|checks\
 // signed lists the files that name one of the models of the round. Its history is gone
 // from the copy that judges get.
 const signed = `cd /judge/project && grep -rIliwE 'opus|sonnet|haiku|astra|neon|hydrogen|gpt-6[a-z0-9.-]*|gemini-[34][a-z0-9.-]*' . --include='*.md' --include='*.txt' --include='*.json' --include='*.toml' --include='*.html' --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=vendor --exclude-dir=tasks --exclude-dir=skills --exclude-dir=care --exclude=RULES.md | head -20; true`
+
+// blank takes the names of models out of the documents in a judge's copy, and
+// starts its history again, which would show them. Code stays as it is: a name in
+// it can be data that a test needs. So do Claude Code, Codex and the like, which are
+// apps that the infra task is about. It prints the files it changed.
+const blank = `cd /judge/project || exit 1
+changed=$(find . \( -name .git -o -name node_modules -o -name target -o -name vendor -o -name tasks -o -name skills -o -name care \) -prune -o \
+  -type f -name '*.md' ! -name RULES.md -exec sh -c 'for f; do
+    sed -E "s/\<(gpt-6|gemini[ -][34])([.-]?[a-z0-9]+)*( flash| neon| hydrogen)?\>/a model/gI
+      s/(\<claude[ -])?\<(opus|sonnet|haiku|astra|neon|hydrogen)\>([ -][0-9]+([.-][0-9]+)*\>)?/a model/gI
+      s/\<(Sol|Terra|Luna)\>/a model/g" "$f" > /tmp/blank.$$ || exit 1
+    cmp -s "$f" /tmp/blank.$$ || { cat /tmp/blank.$$ > "$f" && echo "$f"; } || exit 1
+  done; rm -f /tmp/blank.$$' sh {} +) || exit 1
+[ -n "$changed" ] || exit 0
+echo "$changed"
+[ -e .git ] || exit 0
+rm -rf .git && git init -q -b main . && git add -A && git -c user.name=Contestant -c user.email=contestant@example.invalid commit -q --allow-empty -m "The entry"`
 
 // harness starts a judge. It reads the prompt from stdin.
 const harness = `cd /judge/project
