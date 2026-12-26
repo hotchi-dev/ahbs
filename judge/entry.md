@@ -7,6 +7,7 @@ it. Do not guess, and do not mention models.
 1. Read `tasks/{{task}}/README.md` and `RULES.md`. The task begins with what the
    tool is for. Judge by that: does it do this for that person?
 2. `/judge/home/checks.jsonl` has what automatic checks saw, if there were any.
+   `/judge/home/given/` has things to try the entry with, if there are any.
 3. Build it from this clean copy and start it as its own guide says. Try the core
    functions, then the extras it claims. Trying comes before reading code.
 4. Read the code as somebody who has to take it over.

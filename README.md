@@ -144,6 +144,9 @@ A line may have `measured`, an object of names and numbers. `app_mib` and `app_s
 go into the tables. Whatever the checks put into `/judge/home/keep` is saved with the
 result, for example memory over time, so that it can be read another way later.
 
+A folder `given` next to `run` is for the AI judges. They find it at
+`/judge/home/given/`: for example a real world save to open.
+
 Leave `ok` out when a check could not be tried. For a draft it has 15 minutes, for
 an entry an hour. The contestant reads these lines, so they must not say what the
 check does beyond its name. Do not publish the checks.

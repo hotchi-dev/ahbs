@@ -129,9 +129,12 @@ func TestChecksArchive(t *testing.T) {
 	os.MkdirAll(d+"/infra/more", 0o755)
 	os.WriteFile(d+"/infra/run", []byte("#!/bin/sh\n"), 0o755)
 	os.WriteFile(d+"/infra/more/last", []byte("odd length"), 0o644)
-	pack, err := checks(d, "infra")
+	pack, err := packed(d, "infra", "run", "checks/")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if none, err := packed(d, "infra/given", "", "home/given/"); none != nil || err != nil {
+		t.Errorf("a folder that is not there: %d bytes, %v", len(none), err)
 	}
 	to := t.TempDir()
 	c := exec.Command("tar", "-x", "-C", to, "-f", "-")

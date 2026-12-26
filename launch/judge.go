@@ -98,9 +98,15 @@ func (s *session) examine(ctx context.Context, p plan) (found []result, said map
 		s.say("LOOK AT IT: these files name the judges' own files: %s", strings.Join(strings.Fields(names), " "))
 	}
 	var lines []byte
-	if pack, err := checks(s.l.Launch.Judges.Checks, s.Task); err != nil {
+	pack, err := packed(s.l.Launch.Judges.Checks, s.Task, "run", "checks/")
+	if err != nil {
 		return nil, nil, err
-	} else if pack != nil {
+	}
+	given, err := packed(s.l.Launch.Judges.Checks, s.Task+"/given", "", "home/given/")
+	if err != nil {
+		return nil, nil, err
+	}
+	if pack != nil {
 		if err := s.write(ctx, bytes.NewReader(pack), boxBin, "judge", "tar", "-x", "-C", "/judge", "-f", "-"); err != nil {
 			return nil, nil, err
 		}
@@ -139,6 +145,11 @@ func (s *session) examine(ctx context.Context, p plan) (found []result, said map
 		if err := in(); err != nil { // a fresh copy for each
 			return found, said, err
 		}
+		if given != nil {
+			if err := s.write(ctx, bytes.NewReader(given), boxBin, "judge", "tar", "-x", "-C", "/judge", "-f", "-"); err != nil {
+				return found, said, err
+			}
+		}
 		o, err := s.consult(ctx, m, text, lines, p.judge)
 		if err != nil {
 			s.say("judge %s: %v", m, err)
@@ -158,7 +169,7 @@ const mentions = `cd /judge/project && grep -rIlE '/judge/|opinion\.json|checks\
 
 // harness starts a judge. It reads the prompt from stdin.
 const harness = `cd /judge/project
-browser='"command": "/usr/local/bin/playwright-mcp", "args": ["--config", "/opt/ahbs/browser.json"]'
+browser='"command": "/usr/local/bin/playwright-mcp", "args": ["--config", "/opt/ahbs/browser.json", "--output-dir", "/judge/home/browser"]'
 case "$1" in
 claude-*)
   echo "{\"mcpServers\": {\"browser\": {$browser}}}" > ~/mcp.json
@@ -177,7 +188,7 @@ wire_api = "responses"
 experimental_bearer_token = "none"
 [mcp_servers.browser]
 command = "/usr/local/bin/playwright-mcp"
-args = ["--config", "/opt/ahbs/browser.json"]
+args = ["--config", "/opt/ahbs/browser.json", "--output-dir", "/judge/home/browser"]
 C
   exec timeout -k 10 "$2" codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check - < ~/prompt.md ;;
 esac
@@ -219,14 +230,15 @@ func (o opinion) check() error {
 	return nil
 }
 
-// checks packs the organiser's checks for a task: a folder with a program called
-// run. They are not published, so they come from outside the repository.
-func checks(dir, task string) ([]byte, error) {
+// packed is a folder of what the organiser keeps outside the repository, because it
+// is not published: the checks of a task, with a program called run, or what the
+// judges get to try an entry with. It is nil without the folder or that program.
+func packed(dir, sub, program, to string) ([]byte, error) {
 	if dir == "" {
 		return nil, nil
 	}
-	dir = filepath.Join(expand(dir), task)
-	if _, err := os.Stat(filepath.Join(dir, "run")); errors.Is(err, os.ErrNotExist) {
+	dir = filepath.Join(expand(dir), sub)
+	if _, err := os.Stat(filepath.Join(dir, program)); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	var buf bytes.Buffer
@@ -234,6 +246,9 @@ func checks(dir, task string) ([]byte, error) {
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
+		}
+		if program != "" && strings.HasPrefix(p, filepath.Join(dir, "given")+"/") {
+			return nil // for the judges, not for the checks
 		}
 		i, err := d.Info()
 		if err != nil {
@@ -244,7 +259,7 @@ func checks(dir, task string) ([]byte, error) {
 			return err
 		}
 		rel, _ := filepath.Rel(dir, p)
-		if err := tw.WriteHeader(&tar.Header{Name: "checks/" + filepath.ToSlash(rel), Mode: int64(i.Mode().Perm()), Size: int64(len(b)), Typeflag: tar.TypeReg}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{Name: to + filepath.ToSlash(rel), Mode: int64(i.Mode().Perm()), Size: int64(len(b)), Typeflag: tar.TypeReg}); err != nil {
 			return err
 		}
 		_, err = tw.Write(b)
