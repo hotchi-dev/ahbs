@@ -5,14 +5,15 @@ installed. Everything else comes from your package manager.
 
 ## MCP servers
 
-Every session has the same two, whatever its harness and language. Do not add others.
-The time a call takes is not part of your 4 hours, up to two minutes a call, as long as
-none of your models works meanwhile.
+Every session has the same three, whatever its harness and language. Do not add others.
+The time a call to `browser` or `docs` takes is not part of your 4 hours, up to two
+minutes a call, as long as none of your models works meanwhile.
 
 | Server | For |
 |---|---|
 | `browser` | opening your pages in Chromium: click, type, take screenshots, read the console. WebGL works |
 | `docs` | current documentation of public libraries, from Context7. It answers questions about libraries, so ask nothing else there |
+| `code` | asking the language servers of Go, Rust, Python and TypeScript: outline of a file, definition, every use, type and documentation, errors without a build. They start when you first ask, share one instance between you and your subagents, and stop after five minutes. The one for Rust can take 1 GB of memory |
 
 T3 Code's own tools, such as `delegate_task` and `html_render`, are switched off,
 although its notes to you mention them. Your harness's own tools and subagents
@@ -33,9 +34,9 @@ work as always.
 
 | Language | Speed | Tests | Checks |
 |---|---|---|---|
-| Rust | release builds, `rayon`, flat arrays | `cargo test`, `proptest` | `cargo clippy`, `cargo fmt` |
-| Python | NumPy, Numba, `multiprocessing` | `pytest`, `hypothesis` | `uv`, `ruff`, `mypy` |
-| TypeScript | typed arrays, worker threads | `vitest`, `fast-check` | `tsc --strict` |
+| Rust | release builds, `rayon`, flat arrays | `cargo nextest`, `proptest` | `cargo clippy`, `cargo fmt` |
+| Python | NumPy, Numba, `multiprocessing` | `pytest`, `hypothesis` | `uv`, `ruff`, `ty` |
+| TypeScript | typed arrays, worker threads, Bun or Node | `bun test`, `fast-check` | `tsc` |
 | Go | goroutines, `pprof`, fewer allocations | `go test -race -fuzz` | `go vet`, `staticcheck` |
 
 ## Route simulator

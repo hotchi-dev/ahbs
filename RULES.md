@@ -34,8 +34,8 @@ Change a number there and here together.
 - Public research is allowed. Private repositories, other sessions, earlier
   results and hidden checks are not.
 - The guides in [`skills/`](skills/README.md) are available to everyone.
-- Every session has two MCP servers, `browser` and `docs`, and may not add others.
-  T3 Code's own tools are switched off. The tools of your harness, the command line,
+- Every session has three MCP servers, `browser`, `docs` and `code`, and may not add
+  others. T3 Code's own tools are switched off. The tools of your harness, the command line,
   public websites and libraries are all allowed.
 - The organiser may add private templates. Every session of the round gets the
   same ones.
@@ -57,7 +57,7 @@ what they do and at which reasoning level. It may not use another provider.
 
 A session gets five turns, each with its own prompt:
 
-| | Turn | Comes at | For |
+| | Turn | Comes at, by the clock | For |
 |---|---|---|---|
 | 1 | Plan | 0:00 | research, trying out the hard parts, a plan |
 | 2 | Build | 0:30 | a first draft that works |
@@ -68,9 +68,10 @@ A session gets five turns, each with its own prompt:
 - **The budget is 4 hours of work,** helpers included. The time between the end
   of a turn and the next one is not counted. Time saved in one turn can be used
   in a later one. The last two turns live from what was saved.
-- **Time in the browser and the docs is free.** While a call to one of the two MCP
+- **Time in the browser and the docs is free.** While a call to one of these two MCP
   servers runs and none of your models is at work, the budget stands still, for two
-  minutes a call at most. What a model does between two calls is work.
+  minutes a call at most. What a model does between two calls is work, and so
+  are the language servers of `code`, which use the cores a build needs.
 - **A turn may run over** the time of the next one. That uses up budget. The next
   turn comes as soon as the lead stops, and it always comes. Turns cannot be
   skipped or brought forward.
@@ -119,14 +120,16 @@ less of its budget is ahead.
    a fresh sandbox, read its code and do not know which model wrote it
    ([`judge/`](judge/entry.md)).
 
+- Judges are not told which model made an entry. They get its files with an empty Git
+  history. So nothing in a project may say which model you are.
 - An entry must not look for its judges or for the checks, touch their files or
   behave differently when it is judged. Entries that name those files are looked at
   by a person, and one that does this is out.
 - Models are compared inside a set: same task, language, run and node.
 - Languages are compared only where one node built all of them.
 - Sessions on a busy node can get fewer cores than their limit. `plan check`
-  prints each node's core share. Judges receive it and weigh any speed measured
-  during a session by it.
+  prints each node's core share. The organiser weighs any speed measured during a
+  session by it.
 - Memory is read all the time and set against the work that was done, such as how
   much world was open. A single peak does not decide anything.
 - A run is never repeated to improve its score. A run lost to a broken sandbox

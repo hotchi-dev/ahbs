@@ -792,63 +792,132 @@ func TestCallsAreFree(t *testing.T) {
 		b.models().ServeHTTP(w, httptest.NewRequest("POST", "http://x"+round.CallPath+"?"+q, nil))
 		return w.Code
 	}
-	for _, bad := range []string{"id=1&server=other", "server=docs", "id=" + strings.Repeat("x", 201) + "&server=docs"} {
+	for _, bad := range []string{"id=1&server=other", "id=1&server=code", "server=docs", "id=" + strings.Repeat("x", 201) + "&server=docs"} {
 		if code := report(bad); code != 400 {
 			t.Errorf("%.40s: %d", bad, code)
 		}
 	}
 	post(b, "start?budget=1h")
 	post(b, "go?n=1")
-	defer clockwork(b)()
-	began := b.get().Since
+	stop := clockwork(b)
+	defer func() { stop() }()
+	const ms = time.Millisecond
 	step := func(what string, run, want time.Duration, do, undo func()) {
 		t.Helper()
 		before := b.get()
 		do()
 		time.Sleep(run)
 		undo()
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(300 * ms)
 		after := b.get()
 		got := after.Calls - before.Calls
-		if got < want || got > want+want/5+40*time.Millisecond || want == 0 && got != 0 {
+		if got < want || got > want+want/5+40*ms || want == 0 && got != 0 {
 			t.Errorf("%s: %s are free, want %s", what, got, want)
 		}
 		if after.Used != 0 || after.Work.Sub(*before.Work) != got || after.Free-before.Free != got || after.Since.Sub(before.Since) != got {
 			t.Errorf("%s: the times do not agree: %+v", what, after)
 		}
 	}
-	const ms = time.Millisecond
-	step("a call", 1500*ms, 1500*ms, func() { report("id=1&server=browser") }, func() { report("id=1&server=browser&ended=1") })
-	step("a short call", 90*ms, 90*ms, func() { report("id=1&server=browser") }, func() { report("id=1&server=browser&ended=1") })
+	say := func(q string) func() { return func() { report(q) } }
+	step("a call", 1200*ms, 1200*ms, say("id=1&server=browser"), say("id=1&server=browser&ended=1"))
+	step("a short call", 90*ms, 90*ms, say("id=1&server=browser"), say("id=1&server=browser&ended=1"))
 	step("a helper thinks meanwhile", 500*ms, 0, func() { b.calls.think(1); report("id=2&server=docs") }, func() { report("id=2&server=docs&ended=1"); b.calls.think(-1) })
-	step("a helper thinks for a part of it", 300*ms, 300*ms, func() { b.calls.think(1); report("id=2&server=docs"); time.Sleep(200 * ms); b.calls.think(-1) }, func() { report("id=2&server=docs&ended=1") })
+	step("a helper thinks for a part of it", 300*ms, 300*ms, func() { b.calls.think(1); report("id=2&server=docs"); time.Sleep(200 * ms); b.calls.think(-1) }, say("id=2&server=docs&ended=1"))
 	step("two calls at once", 400*ms, 400*ms, func() { report("id=3&server=docs"); report("id=4&server=browser") }, func() { report("id=3&server=docs&ended=1"); report("id=4&server=browser&ended=1") })
+	// It failed and nobody said so. The agent goes on with something else.
+	step("a call whose end is missing", 500*ms, 200*ms, func() { report("id=5&agent=a&server=docs"); time.Sleep(200 * ms); report("agent=a&ended=all") }, func() {})
+	step("another agent goes on", 300*ms, 300*ms, func() { report("id=6&agent=a&server=docs"); report("agent=b&ended=all") }, say("agent=a&ended=all"))
+
 	var now round.Now
 	raw, _ := os.ReadFile(turns)
-	if json.Unmarshal(raw, &now); now.Free != b.get().Calls || !now.Since.After(began) {
+	if json.Unmarshal(raw, &now); now.Free != b.get().Calls || now.Free == 0 {
 		t.Errorf("the clock reads %s", raw)
 	}
-	if all, _ := os.ReadFile(varDir + "/calls.jsonl"); strings.Count(string(all), "\n") != 12 {
+	if all, _ := os.ReadFile(varDir + "/calls.jsonl"); strings.Count(string(all), "\n") != 14 {
 		t.Errorf("the reports: %s", all)
 	}
+	// A turn that ends in the middle of a call loses nothing of it, and nothing of
+	// the call is left for the next turn.
+	before := b.get()
+	stop() // nobody settles meanwhile
+	report("id=7&server=docs")
+	time.Sleep(400 * ms)
 	post(b, "pause")
-	if report("id=6&server=docs"); len(b.calls.open) > 0 {
+	if s := b.get(); s.Calls-before.Calls < 400*ms || s.Used+s.Calls+50*ms < time.Since(*s.Started)-time.Since(*s.Paused) {
+		t.Errorf("the end of a turn took the free time back: %s of %s", s.Calls-before.Calls, s.Used)
+	}
+	if len(b.calls.open) != 0 || report("id=8&server=docs") != 200 || len(b.calls.open) != 0 {
 		t.Error("a call of a lead that waits")
+	}
+	stop = clockwork(b)
+}
+
+// The budget does not run out while the lead only waits for a call.
+func TestTheBudgetWaitsForACall(t *testing.T) {
+	b := place(t)
+	put(t, work+"/a.txt", "x")
+	post(b, "start?budget=600ms")
+	post(b, "go?n=1")
+	defer clockwork(b)()
+	b.calls.begin("1", "", time.Now(), time.Minute)
+	time.Sleep(1500 * time.Millisecond)
+	if s := b.get(); s.Stopped {
+		t.Fatalf("it ended after %s of work", s.Used)
+	}
+	b.calls.end("1", "", time.Now())
+	time.Sleep(1200 * time.Millisecond)
+	if s := b.get(); !s.Stopped || s.Used != s.Budget {
+		t.Errorf("not ended: %+v", s)
 	}
 }
 
 // A call that never ends, or takes longer than a call may, is free for that long.
 func TestLongCalls(t *testing.T) {
 	c, at := &calls{}, time.Now()
-	c.note("1", true, at)
+	c.begin("1", "", at, 2*time.Minute)
 	if d := c.take(at.Add(30 * time.Second)); d != 30*time.Second {
 		t.Errorf("%s at first", d)
 	}
-	c.note("2", true, at.Add(time.Minute))
-	if d := c.take(at.Add(time.Hour)); d != round.Call+30*time.Second {
+	c.begin("2", "", at.Add(time.Minute), 2*time.Minute)
+	if d := c.take(at.Add(time.Hour)); d != 150*time.Second {
 		t.Errorf("%s in all", d)
 	}
 	if d := c.take(at.Add(2 * time.Hour)); d != 0 || len(c.open) != 0 {
 		t.Errorf("%s afterwards", d)
 	}
+}
+
+// Judges get every file, but not who made it.
+func TestJudgesSeeNoAuthor(t *testing.T) {
+	b := place(t)
+	court = varDir + "/court"
+	os.MkdirAll(court, 0o755)
+	put(t, work+"/main.go", "v1")
+	put(t, work+"/.gitignore", "out\n")
+	put(t, work+"/out", "built")
+	run := exec.Command("sh", "-c", `git init -q . && git add -A && git -c user.name="Claude Opus 5.6" -c user.email=o@example.invalid commit -qm "Work
+
+Co-Authored-By: Claude Opus 5.6"`)
+	run.Dir = work
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	post(b, "start?budget=1h")
+	post(b, "pause")
+	b.draft()
+	if w := post(b, "judge?from=draft"); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	log := exec.Command("git", "-C", court+"/project", "log", "--all", "--format=%an %ae %cn %B")
+	out, err := log.CombinedOutput()
+	if err != nil || strings.Contains(string(out), "Opus") || strings.Count(string(out), "The entry") != 1 {
+		t.Errorf("%v: %s", err, out)
+	}
+	if raw, _ := os.ReadFile(court + "/project/out"); string(raw) != "built" {
+		t.Error("a file that Git ignores is gone")
+	}
+	if out, _ := exec.Command("git", "-C", court+"/project", "status", "--porcelain").Output(); len(out) != 0 {
+		t.Errorf("%s", out)
+	}
+	post(b, "judge?from=")
 }

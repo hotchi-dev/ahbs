@@ -61,7 +61,9 @@ lost or ran twice.
    looks for them on the other machine, so that it can resume there. Home folders
    and project paths may differ between machines, and some apps keep their
    sessions in a database that is open while you copy it. The real apps are in
-   your sandbox, with a stand-in for the model: see [APPS.md](APPS.md).
+   your sandbox, with a stand-in for the model: see [APPS.md](APPS.md). The developer
+   also starts these apps by hand, without your tool. What such a session has written is
+   on the other machines within 45 seconds.
 5. **Seeing and steering.** One command shows every session, its subagents, where
    it runs, what is copied where, and why anything waits. The developer can
    start, stop and move a session.
@@ -141,12 +143,12 @@ Counted only when the core works, in this order:
 | Check | Counted |
 |---|---|
 | 40 sessions with subagents, while machines are killed, cut off and get wrong clocks | steps lost, steps run twice, sessions that never finish |
-| One machine killed in the middle of its work | seconds until each of its agents goes on |
+| One machine killed in the middle of its work, or cut off | seconds until each agent that was at work on it goes on elsewhere, a minute at most |
 | Two pairs, edits and steps on both sides, then joined | anything that ran on both sides, seconds until all go on |
 | A machine that returns after others finished its sessions | what it starts again |
 | The project after each session | files that differ from an undisturbed run |
 | Setups and sessions of all six apps, on machines with other home folders | what is missing, wrong or damaged on the other machines |
-| Claude Code, Codex, Pi and OpenCode themselves, with a scripted model | whether a session and its subagents resume on another machine and finish |
+| Claude Code, Codex, Pi and OpenCode themselves, with a scripted model | whether a session started there by hand resumes on another machine with its history, and for Claude Code its subagents |
 | A new skill, instruction or tool on one machine | seconds until a session on each of the others uses it, versions found |
 | Credentials planted in the agents' folders | copies found elsewhere |
 | Ten sessions that wait, for one to five minutes | memory, CPU and network of the tool on each machine |

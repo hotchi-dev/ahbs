@@ -73,6 +73,7 @@ type session struct {
 	judging  atomic.Bool // under way
 	calls    int         // times the judges were called
 	dismiss  context.CancelFunc
+	beside   string // where opinions about an entry are kept until all are there
 }
 
 func (l *launcher) dir(id string) string { return filepath.Join(l.results, "sessions", id) }
@@ -330,12 +331,17 @@ func (t thread) waits() bool {
 	return n > 0 && t.idle()
 }
 
-// silent says that no model has been at work for too long. The launcher knows only
-// what happened since it began.
+// reconnect is what a harness may take to try again after the launcher was away.
+const reconnect = 3 * time.Minute
+
+// silent says that no model has been at work for too long. The log of
+// requests says when one was, also before this launcher began.
 func (s *session) silent(began time.Time) bool {
 	last := s.gate.lastAnswer()
-	if last.Before(began) {
+	if last.IsZero() {
 		last = began
+	} else if time.Since(began) < reconnect {
+		return false
 	}
 	return s.gate.asked() == 0 && time.Since(last) > s.times.Silence
 }
@@ -752,6 +758,13 @@ func (s *session) collect(ctx context.Context) (short bool, err error) {
 	if !s.have("draft.tar.gz") {
 		s.Notes = append(s.Notes, "there is no draft")
 	}
+	if s.Provider == "antigravity" { // the others have theirs where only root can write
+		files := newSeed()
+		want := s.l.hooks(ctx, s.Provider, files)
+		if got, err := output(s.exec(ctx, "cat", "/"+hookFolder(s.Provider)+"hooks.json")); files.err == nil && (err != nil || strings.TrimSpace(got) != strings.TrimSpace(string(want))) {
+			s.Notes = append(s.Notes, "LOOK AT IT: the clock's hook file was changed, so tools may have gone around the rules")
+		}
+	}
 	if n := gaps(s.path("resources.jsonl"), st.Started, st.Ended); n != "" {
 		s.Notes = append(s.Notes, n)
 	}
@@ -840,10 +853,16 @@ func (s *session) count() error {
 		s.Notes = append(s.Notes, "what helpers used is unknown")
 	} else {
 		x, y := mine.Total.Input()+mine.Total.Output, theirs.Total.Input()+theirs.Total.Output
-		if diff := max(x-y, y-x); diff*50 > x {
+		// A turn that was broken off leaves the two a few percent apart. If it is more,
+		// the harness's log is not to be trusted.
+		if diff := max(x-y, y-x); diff*5 > x {
 			s.Notes = append(s.Notes, fmt.Sprintf("the harness counted %d tokens, the launcher %d, so what helpers used is unknown", y, x))
 		} else {
 			mine.Sessions, mine.Helpers, mine.Total.Helper = theirs.Sessions, theirs.Helpers, theirs.Total.Helper
+			if diff*50 > x {
+				s.Notes = append(s.Notes, fmt.Sprintf("the harness counted %d tokens, the launcher %d, so the share of helpers is an estimate", y, x))
+				mine.Total.Helper = theirs.Total.Helper.Scaled(float64(x) / float64(y))
+			}
 		}
 	}
 	b, _ := json.MarshalIndent(mine, "", "  ")

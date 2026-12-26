@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -122,9 +123,25 @@ func (s *session) test(ctx context.Context, p plan) (found []result, lines []byt
 	if names != "" {
 		s.say("LOOK AT IT: these files name the judges' own files: %s", strings.Join(strings.Fields(names), " "))
 	}
+	if names, err = output(s.asJudge(ctx, "sh", "-c", signed)); err != nil {
+		return nil, nil, err
+	}
+	if err := s.keep(p, "signed.txt", []byte(names)); err != nil {
+		return nil, nil, err
+	}
+	if names != "" {
+		s.say("these files name a model, which may tell the judges who made it: %s", strings.Join(strings.Fields(names), " "))
+	}
 	pack, err := packed(s.l.Launch.Judges.Checks, s.Task, "run", "checks/")
+	if err == nil && pack == nil && s.l.Launch.Judges.Checks != "" {
+		err = fmt.Errorf("%s has no checks for %s", s.l.Launch.Judges.Checks, s.Task)
+	}
 	if err != nil || pack == nil {
 		return nil, nil, err
+	}
+	if b, err := os.ReadFile(s.path("judged/" + p.from + "-checks.jsonl")); err == nil { // before the launcher was started again
+		found, err = readResults(s.path("judged/" + p.from + "-checks.jsonl"))
+		return found, b, err
 	}
 	if err := s.write(ctx, bytes.NewReader(pack), boxBin, "judge", "tar", "-x", "-C", "/judge", "-f", "-"); err != nil {
 		return nil, nil, err
@@ -137,6 +154,10 @@ func (s *session) test(ctx context.Context, p plan) (found []result, lines []byt
 			found = append(found, r)
 			lines = append(append(lines, l...), '\n')
 		}
+	}
+	var exit *exec.ExitError
+	if e != nil && (!errors.As(e, &exit) || !slices.Contains([]int{124, 137}, exit.ExitCode())) {
+		return nil, nil, fmt.Errorf("the checks broke, which says nothing about the %s: %w", p.from, e) // 124 and 137 are timeout's
 	}
 	if e != nil {
 		s.say("the checks ended early: %v", e)
@@ -168,7 +189,19 @@ func (s *session) hear(ctx context.Context, p plan, lines []byte) (map[string]op
 		return said, err
 	}
 	text := strings.NewReplacer("{{task}}", s.Task, "{{minutes}}", strconv.Itoa(int(p.judge.Minutes()))).Replace(string(prompt))
-	for _, m := range s.l.Launch.Judges.Models {
+	models := turned(s.l.Launch.Judges.Models, s.id)
+	if p.from == "entry" { // there is time for whoever fails to try again
+		models = append(models, models...)
+	}
+	for _, m := range models {
+		if _, done := said[m]; done {
+			continue
+		}
+		var o opinion
+		if b, err := os.ReadFile(s.path("judged/" + p.from + "-" + m + ".json")); err == nil && json.Unmarshal(b, &o) == nil && o.check(p.from) == nil {
+			said[m] = o // before the launcher was started again
+			continue
+		}
 		if err := s.enter(ctx, p); err != nil {
 			return said, err
 		}
@@ -177,7 +210,7 @@ func (s *session) hear(ctx context.Context, p plan, lines []byte) (map[string]op
 				return said, err
 			}
 		}
-		o, err := s.consult(ctx, m, text, lines, p.judge)
+		o, err := s.consult(ctx, m, text, lines, p)
 		if err != nil {
 			s.say("judge %s: %v", m, err)
 			continue
@@ -186,13 +219,36 @@ func (s *session) hear(ctx context.Context, p plan, lines []byte) (map[string]op
 		if err := s.keep(p, m+".json", b); err != nil {
 			return said, err
 		}
+		if s.beside != "" { // it cost time and tokens, so it outlives this launcher
+			if err := whole.Write(filepath.Join(s.beside, p.from+"-"+m+".json"), b, 0o600); err != nil {
+				return said, err
+			}
+		}
 		said[m] = o
 	}
 	return said, nil
 }
 
+// turned starts the list somewhere else for each entry, so that those who judge at
+// the same time do not all wait for one provider.
+func turned(l []string, id string) []string {
+	if len(l) == 0 {
+		return nil
+	}
+	n := 0
+	for _, c := range id {
+		n += int(c)
+	}
+	n %= len(l)
+	return slices.Concat(l[n:], l[:n])
+}
+
 // mentions lists the files of an entry that name what belongs to the judges.
 const mentions = `cd /judge/project && grep -rIlE '/judge/|opinion\.json|checks\.jsonl' . --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=tasks --exclude-dir=skills --exclude-dir=care --exclude=RULES.md | head -20; true`
+
+// signed lists the files that name one of the models of the round. Its history is gone
+// from the copy that judges get.
+const signed = `cd /judge/project && grep -rIliwE 'opus|sonnet|haiku|astra|neon|hydrogen|gpt-6[a-z0-9.-]*|gemini-[34][a-z0-9.-]*' . --include='*.md' --include='*.txt' --include='*.json' --include='*.toml' --include='*.html' --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=vendor --exclude-dir=tasks --exclude-dir=skills --exclude-dir=care --exclude=RULES.md | head -20; true`
 
 // harness starts a judge. It reads the prompt from stdin.
 const harness = `cd /judge/project
@@ -229,13 +285,13 @@ exit 1`
 
 // consult asks one judge. What is in its file when the time is up counts, even
 // if the harness was cut off.
-func (s *session) consult(ctx context.Context, model, prompt string, checks []byte, limit time.Duration) (o opinion, err error) {
+func (s *session) consult(ctx context.Context, model, prompt string, checks []byte, p plan) (o opinion, err error) {
 	for name, b := range map[string][]byte{"prompt.md": []byte(prompt), "checks.jsonl": checks} {
 		if err := s.write(ctx, bytes.NewReader(b), boxBin, "judge", "sh", "-c", "cat > ~/"+name); err != nil {
 			return o, err
 		}
 	}
-	said, e := output(s.asJudge(ctx, "bash", "-c", harness, "judge", model, strconv.Itoa(int(limit.Seconds()))))
+	said, e := output(s.asJudge(ctx, "bash", "-c", harness, "judge", model, strconv.Itoa(int(p.judge.Seconds()))))
 	whole.Write(s.path("judged/"+model+".log"), []byte(said), 0o600)
 	b, err := output(s.asJudge(ctx, "sh", "-c", "cat ~/opinion.json"))
 	if err != nil {
@@ -244,12 +300,23 @@ func (s *session) consult(ctx context.Context, model, prompt string, checks []by
 	if err := json.Unmarshal([]byte(b), &o); err != nil {
 		return o, fmt.Errorf("its opinion cannot be read: %w", err)
 	}
-	return o, o.check()
+	return o, o.check(p.from)
 }
 
-func (o opinion) check() error {
+// marks are what a judge gives an entry besides the whole.
+var marks = []string{"core", "reliable", "extras", "code", "guide"}
+
+func (o opinion) check(from string) error {
 	if len(o.Works)+len(o.Broken)+len(o.Missing)+len(o.Unclear) == 0 {
 		return errors.New("its opinion is empty")
+	}
+	for _, k := range marks {
+		if _, ok := o.Scores[k]; !ok && from == "entry" {
+			return fmt.Errorf("there is no score for %s", k)
+		}
+	}
+	if o.Score == nil && from == "entry" {
+		return errors.New("there is no score")
 	}
 	for k, n := range o.Scores {
 		if n < 0 || n > 100 {
@@ -455,8 +522,7 @@ func (l *launcher) checkOne(ctx context.Context, slot round.Slot, key string) er
 			return err
 		}
 		s.say("%d checks", len(found))
-		half := to + ".part"
-		return errors.Join(os.RemoveAll(half), os.CopyFS(half, os.DirFS(s.path("judged"))), os.Rename(half, to))
+		return publish(to, s.path("judged"))
 	})
 }
 
@@ -471,6 +537,14 @@ func (l *launcher) hearOne(ctx context.Context, slot round.Slot, key string) err
 			return err
 		}
 		s.say("the judges look at the %s", p.from)
+		s.beside = checked
+		for _, m := range l.Launch.Judges.Models { // who had an opinion before it was stopped
+			if b, err := os.ReadFile(filepath.Join(checked, p.from+"-"+m+".json")); err == nil {
+				if err := s.keep(p, m+".json", b); err != nil {
+					return err
+				}
+			}
+		}
 		var said map[string]opinion
 		err = s.host(ctx, func() (err error) { said, err = s.hear(ctx, p, lines); return })
 		if n := len(l.Launch.Judges.Models); err == nil && len(said) < n {
@@ -481,16 +555,26 @@ func (l *launcher) hearOne(ctx context.Context, slot round.Slot, key string) err
 		if err != nil {
 			name = "incomplete-" + p.from + "-"
 		}
-		to := filepath.Join(saved, name+time.Now().Format("20060102-150405"))
-		err = errors.Join(err, os.RemoveAll(to+".part"))
-		for _, from := range []string{checked, s.path("judged")} {
-			err = errors.Join(err, merge(to+".part", from))
-		}
-		if e := os.Rename(to+".part", to); err != nil || e != nil {
-			return errors.Join(err, e)
+		if e := publish(filepath.Join(saved, name+time.Now().Format("20060102-150405")), checked, s.path("judged")); err != nil || e != nil {
+			return errors.Join(err, e) // what the checks saw stays for the next try
 		}
 		return os.RemoveAll(checked)
 	})
+}
+
+// publish makes a folder from others. It has its name only once all of it is there,
+// so whatever has the name is complete.
+func publish(to string, from ...string) error {
+	part := filepath.Join(filepath.Dir(to), "part-"+filepath.Base(to))
+	if err := os.RemoveAll(part); err != nil {
+		return err
+	}
+	for _, f := range from {
+		if err := merge(part, f); err != nil {
+			return err
+		}
+	}
+	return os.Rename(part, to)
 }
 
 // merge adds the files of a folder to another. The log of requests to the judges'
@@ -499,6 +583,9 @@ func merge(to, from string) error {
 	files, err := os.ReadDir(from)
 	err = errors.Join(err, os.MkdirAll(to, 0o700))
 	for _, f := range files {
+		if filepath.Ext(f.Name()) == ".json" {
+			os.Remove(filepath.Join(to, f.Name())) // an opinion is in both, and the same
+		}
 		b, e := os.ReadFile(filepath.Join(from, f.Name()))
 		var w *os.File
 		if e == nil {

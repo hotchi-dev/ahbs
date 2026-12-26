@@ -126,7 +126,7 @@ func shorter(pace int) string {
 		text := strings.Replace(d.Round(time.Second).String(), "m0s", "m", 1)
 		return strings.Replace(text, "h0m", "h", 1)
 	}
-	return fmt.Sprintf("\n**This session has a short schedule.** Every time in these texts and in RULES.md is divided by %d. The budget is %s of work, "+
+	return fmt.Sprintf("\n**This session has a short schedule.** The times in these texts and in RULES.md are divided by %d, and the shortest of them a little less. The budget is %s of work, "+
 		"building begins at %s, debugging at %s, and it is stopped after %s. Plan for that: a small core that works, then what fits.\n",
 		pace, brief(t.Budget), brief(t.Turns[1].At), brief(t.Turns[2].At), brief(t.Turns[2].Max))
 }
@@ -164,6 +164,7 @@ func (l *launcher) projectSeed(ctx context.Context, s *seed, slot round.Slot, pa
 	task := "tasks/" + slot.Program.ID
 	s.dir("work/", agentID)
 	s.dir(project, agentID)
+	s.archive(ctx, l.root, "HEAD:starter/"+slot.Language, project, agentID)
 	s.fill = l.fill(slot)
 	s.archive(ctx, l.root, "HEAD", project, agentID, append(guides, "RULES.md", task, "care", ":(exclude)care/turns", ":(exclude)care/START_HERE.md")...)
 	start, err := exec.CommandContext(ctx, "git", "-C", l.root, "show", "HEAD:care/START_HERE.md").Output()
@@ -196,6 +197,11 @@ func (l *launcher) hooks(ctx context.Context, provider string, s *seed) []byte {
 	out, err := c.Output()
 	s.err = errors.Join(s.err, err)
 	return out
+}
+
+// hookFolder is where T3 Code has Antigravity look for hooks. The lead owns it.
+func hookFolder(provider string) string {
+	return agentHome + ".t3/userdata/providers/antigravity/" + fmt.Sprintf("%x", sha256.Sum256([]byte(provider))) + "/config/"
 }
 
 // profile sets up T3 Code with only the session's own harness. The address
@@ -249,7 +255,7 @@ trust_level = "trusted"
 		on["environment"] = []o{{"name": "GOOGLE_GEMINI_BASE_URL", "value": local, "sensitive": false}}
 		// T3 Code gives each provider entry a folder named after its hash.
 		d := agentHome + ".t3/userdata/"
-		for _, n := range []string{"providers", "antigravity", fmt.Sprintf("%x", sha256.Sum256([]byte(m.Provider))), "config"} {
+		for n := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(hookFolder(m.Provider), d), "/"), "/") {
 			d += n + "/"
 			s.add(tar.Header{Name: d, Mode: 0o700, Typeflag: tar.TypeDir, Uid: agentID, Gid: agentID}, nil)
 		}

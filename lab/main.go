@@ -135,6 +135,10 @@ func (c client) command(args []string) (code int, err error) {
 			return 1, err
 		}
 		f := verify(es)
+		if slices.Contains(args, "-json") {
+			json.NewEncoder(os.Stdout).Encode(f)
+			return map[bool]int{true: 1}[len(f.Problems) > 0], nil
+		}
 		fmt.Print(f)
 		for _, s := range open(es) {
 			fmt.Println("open:", s)

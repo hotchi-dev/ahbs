@@ -239,7 +239,7 @@ func versions() error {
 	}
 	var missing error
 	for _, c := range []string{"t3 --version", "claude --version", "codex --version", "antigravity --version", "go version", "rustc --version", "cargo --version",
-		"python3 --version", "uv --version", "node --version", "tsc --version", "javac --version", "git --version", "chromium --version"} {
+		"python3 --version", "uv --version", "node --version", "tsc --version", "bun --version", "javac --version", "gopls version", "rust-analyzer --version", "cargo-nextest --version", "staticcheck --version", "ruff --version", "ty --version", "git --version", "chromium --version"} {
 		f := strings.Fields(c)
 		out, err := exec.Command(f[0], f[1:]...).Output()
 		if err != nil {

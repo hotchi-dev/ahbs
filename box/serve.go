@@ -509,8 +509,18 @@ func (b *box) judge(from string) error {
 	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("unpack the %s: %w: %s", from, err, out)
 	}
+	// Harnesses sign commits with the name of their model, and judges must not know
+	// it. They get the same files with a history of one commit.
+	a := exec.CommandContext(ctx, "sh", "-c", anonymous)
+	a.Dir, a.Env, a.SysProcAttr = court+"/project", []string{"PATH=" + systemPath, "HOME=" + court + "/home", "LC_ALL=C.UTF-8"}, c.SysProcAttr
+	if out, err := a.CombinedOutput(); err != nil {
+		return fmt.Errorf("hide who made the %s: %w: %s", from, err, out)
+	}
 	return nil
 }
+
+const anonymous = `[ -e .git ] || exit 0
+rm -rf .git && git init -q -b main . && git add -A && git -c user.name=Contestant -c user.email=contestant@example.invalid commit -q --allow-empty -m "The entry"`
 
 // shared are the folders everybody can write to.
 var shared = []string{"/tmp", "/var/tmp", "/dev/shm", "/run/lock"}
@@ -585,6 +595,8 @@ func (b *box) pause(over bool) {
 		reach(b.leads, syscall.SIGSTOP)
 	}
 	now := time.Now().UTC()
+	b.spare(b.calls.take(now))
+	b.calls.forget()
 	b.set(func(s *State) {
 		if !s.Held { // without its prompt the lead had nothing to do
 			s.Used = s.used(now)
@@ -661,7 +673,6 @@ func (b *box) times(ctx context.Context) {
 		}
 		s, now := b.get(), time.Now()
 		if s.Work == nil || s.Stopped {
-			b.calls.forget()
 			continue
 		}
 		if s.Held { // nothing counts yet, so nothing can end
@@ -670,12 +681,10 @@ func (b *box) times(ctx context.Context) {
 			}
 			continue
 		}
-		if d := b.calls.take(now); d > 0 {
-			b.spare(d)
-			if s = b.get(); s.Work == nil || s.Stopped {
-				continue
-			}
+		if b.settle(now); b.get().Work == nil {
+			continue
 		}
+		s = b.get()
 		if s.used(now) >= s.Budget {
 			b.tasks.Go(b.finish)
 			return
@@ -712,6 +721,7 @@ func (b *box) finish() {
 	b.clock.Lock()
 	if s := b.get(); !s.Stopped {
 		now := time.Now().UTC()
+		b.spare(b.calls.take(now))
 		b.set(func(s *State) { s.Used, s.Work, s.Stopped, s.Ended = min(s.used(now), s.Budget), nil, true, &now }) // T3 Code is not started again
 	}
 	b.clock.Unlock()

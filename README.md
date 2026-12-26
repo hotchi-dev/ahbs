@@ -9,6 +9,7 @@ spreads the sessions over as many computers as you have.
 | [`RULES.md`](RULES.md) | the rules every session follows |
 | [`tasks/`](tasks/README.md) | the tasks contestants receive |
 | [`care/`](care/START_HERE.md) | where each contestant starts: the start page, advice, and the prompts of the five turns |
+| [`starter/`](starter/README.md) | what a project begins with: a small program, a test and a Makefile for each language |
 | [`skills/`](skills/README.md) | the guides contestants may use, and the one that makes the results PDF |
 | [`round.json`](round.json) | this round: tasks, languages, models, limits |
 | [`plan/`](plan/main.go) | turns the round and your nodes into a schedule |
@@ -17,6 +18,7 @@ spreads the sessions over as many computers as you have.
 | [`lab/`](tasks/infra/LAB.md) | four Linux distributions as micro VMs inside a sandbox, with cables to cut and clocks to move |
 | [`judge/`](judge/draft.md) | what the AI judges are told about drafts and entries |
 | [`clock/`](clock/main.go) | tells each agent the time, its budget and its resource use on every turn |
+| [`code/`](code/main.go) | the MCP server that lets every harness ask the language servers of Go, Rust, Python and TypeScript |
 | [`usage/`](usage/usage.go) | counts tokens and prices them at API rates |
 | [`nodes/`](nodes/k3s.yaml) | limits for nodes that are Kubernetes clusters |
 
@@ -55,7 +57,7 @@ every `*.local.json` and `*.local.yaml` file, `.env` and `results/`.
 | `models.url` | a service with the Anthropic, OpenAI and Gemini APIs, such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) |
 | `models.key_file` | file with its key, as plain text or JSON with `apiKey` |
 | `deny_hosts` | web hosts sessions may not reach, subdomains included, and addresses such as `192.0.2.7` or `192.0.2.0/24`. A name does not cover other names of the same server, so add its address if nothing else shares it |
-| `judges.models` | the AI judges, Claude or GPT models. They judge one after the other and are the same for every session |
+| `judges.models` | up to three AI judges, one from each maker: Claude, GPT and Gemini models. They judge one after the other and are the same for every session |
 | `judges.checks` | your own checks, a folder with one folder for each task and a program `run` in it. See below |
 | `templates` | private files from your own Git checkouts, which every session may read |
 
@@ -158,9 +160,17 @@ A folder `given` next to `run` is for the AI judges. They find it at
 The name of a check for extra credit begins with `extra: `. It is in the letter and in
 the tables, but does not decide whether an entry is finished.
 
+If `run` ends with anything but 0, or 124 and 137 for time that ran out, the launcher
+takes the checks for broken and not the entry. Nothing is counted then, and the same
+command tries again.
+
 Leave `ok` out when a check could not be tried. For a draft it has 15 minutes, for
 an entry an hour. The contestant reads these lines, so they must not say what the
 check does beyond its name. Do not publish the checks.
+
+**Who made it.** Judges get the files of an entry with a history of one commit, because
+harnesses sign commits with their model. `launch` also names the files that mention a
+model of the round. It changes nothing in them.
 
 **What this cannot rule out.** An entry runs as the same user as its judges, because
 they have to use it. It could read what they have there, call their models or change
@@ -180,8 +190,8 @@ anywhere is removed before it goes on.
 - **No network of its own.** Containers and VMs reach public HTTPS sites through
   the launcher, and nothing private. Pods use the cluster's network, so apply
   [`nodes/k3s.yaml`](nodes/k3s.yaml) first.
-- **The same tools.** Every harness has the same two MCP servers, a browser and
-  library documentation, and no others ([`mcp.go`](internal/round/mcp.go)).
+- **The same tools.** Every harness has the same MCP servers, a browser, library
+  documentation and language servers, and no others ([`mcp.go`](internal/round/mcp.go)).
 - **Its own clockwork.** `box` runs as root inside, out of the agent's reach. It
   records CPU and memory every second and keeps the session's time. Between two
   turns it freezes what the lead left running. When a debug turn or the budget is
@@ -204,6 +214,7 @@ In `results/sessions/ID/`:
 | `models.jsonl`, `web.jsonl` | launcher | every request it passed on |
 | `entry.tar.gz`, `draft.tar.gz` | sandbox | the project at the end and after the third turn |
 | `resources.jsonl` | sandbox, root | CPU and memory every second |
+| `calls.jsonl` | sandbox, root | when each call to the browser and the docs began and ended, as the hook reported it. The time that was free is in `state.json` |
 | `state.json` | sandbox, root | what `box` did and when |
 | `usage.json` | sandbox | the harness's own token count, split into lead and helpers |
 | `logs.tar.gz`, `clock.tar.gz` | sandbox | the records of the harness, T3 Code and the clock |

@@ -63,7 +63,7 @@ func (l *launcher) buildContext(ctx context.Context, arch string) (context []byt
 		return nil, "", nil, err
 	}
 	defer os.RemoveAll(tmp)
-	for _, from := range []string{"./box", "./clock", "./lab", "./lab/agent"} {
+	for _, from := range []string{"./box", "./clock", "./code", "./lab", "./lab/agent"} {
 		name := filepath.Base(from)
 		out := filepath.Join(tmp, name)
 		if err := l.goBuild(ctx, arch, out, from); err != nil {

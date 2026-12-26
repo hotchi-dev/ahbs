@@ -46,8 +46,8 @@ func (l *launcher) scores(context.Context) error {
 			if err = errors.Join(err, json.Unmarshal(b, &o)); err != nil {
 				return fmt.Errorf("%s: %w", f, err)
 			}
-			if o.Score == nil {
-				continue
+			if err := o.check("entry"); err != nil {
+				return fmt.Errorf("%s: %w", f, err)
 			}
 			given = append(given, *o.Score)
 			judge := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "entry-"), ".json")

@@ -27,7 +27,8 @@ lab remove                      # take it away, with its disk
 lab apps centos,arch            # install the real agent apps, see APPS.md
 
 lab ledger                      # every step of every agent, by the time outside
-lab verify                      # was anything lost, or did anything run twice?
+lab verify                      # was anything lost, or did anything run twice? It shows the first 20
+lab verify -json                # all of it
 lab ledger -clear               # before a new experiment
 lab stop                        # end everything
 ```

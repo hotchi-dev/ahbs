@@ -49,6 +49,7 @@ Everything is in `~/.agent`, or in `$AGENT_HOME`:
 | Path | What |
 |---|---|
 | `config.json` | hooks and settings |
+| `AGENTS.md`, `skills/NAME/SKILL.md` | the developer's instructions and skills, as in the six apps. Keep them in step too |
 | `sessions/ID/script.json`, `log.jsonl` | the lead |
 | `sessions/ID/sub/NAME/…` | a subagent, with the same files |
 

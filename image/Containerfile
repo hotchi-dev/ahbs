@@ -4,22 +4,31 @@
 # Targets: sandbox (containers, pods), vm (the same root disk with a kernel, and
 # with lab) and vmhost (QEMU, which boots that disk).
 FROM docker.io/library/golang:trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS go
+ARG GOPLS_VERSION STATICCHECK_VERSION
+RUN CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags='-s -w' "golang.org/x/tools/gopls@$GOPLS_VERSION" \
+ && CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags='-s -w' "honnef.co/go/tools/cmd/staticcheck@$STATICCHECK_VERSION"
 FROM docker.io/library/rust:trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust
-RUN rustup component add clippy rustfmt
+RUN rustup component add clippy rustfmt rust-analyzer rust-src
+ARG TARGETARCH NEXTEST_VERSION NEXTEST_SHA256_amd64 NEXTEST_SHA256_arm64
+RUN case "$TARGETARCH" in amd64) a=x86_64 sum=$NEXTEST_SHA256_amd64 ;; arm64) a=aarch64 sum=$NEXTEST_SHA256_arm64 ;; esac \
+ && f=cargo-nextest-$NEXTEST_VERSION-$a-unknown-linux-gnu.tar.gz \
+ && curl -fsSL -o /tmp/n.tgz "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/$f" \
+ && echo "$sum  /tmp/n.tgz" | sha256sum -c - && tar -xzf /tmp/n.tgz -C /usr/local/cargo/bin && rm /tmp/n.tgz
 
 FROM docker.io/library/node:24-trixie@sha256:d1ad65ef0c4244223de9fb5fb5752cf756231585484fd1de67e1d66e156ca4c5 AS tools
-ARG TARGETARCH T3_VERSION CLAUDE_VERSION CODEX_VERSION UV_VERSION TYPESCRIPT_VERSION AGY_BUILD AGY_SHA512_amd64 AGY_SHA512_arm64
+ARG TARGETARCH T3_VERSION CLAUDE_VERSION CODEX_VERSION UV_VERSION TYPESCRIPT_VERSION BUN_VERSION RUFF_VERSION TY_VERSION HYPOTHESIS_VERSION AGY_BUILD AGY_SHA512_amd64 AGY_SHA512_arm64
 RUN apt-get update -q \
- && apt-get install -qy --no-install-recommends build-essential chromium cmake fd-find file git iproute2 jq less \
-      libegl1 libgl1-mesa-dri libgles2 libvulkan-dev mesa-vulkan-drivers vulkan-tools openjdk-21-jdk-headless pkg-config procps python3-pip python3-pytest python3-venv ripgrep sqlite3 tini unzip xz-utils zip \
+ && apt-get install -qy --no-install-recommends build-essential chromium cmake fd-find file git hyperfine iproute2 jq less \
+      libegl1 libgl1-mesa-dri libgles2 libvulkan-dev mesa-vulkan-drivers vulkan-tools openjdk-21-jdk-headless pkg-config procps python3-pip python3-pytest python3-venv ripgrep shellcheck sqlite3 tini unzip xz-utils zip \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=go /usr/local/go /usr/local/go
+COPY --from=go /out/ /usr/local/bin/
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 COPY --from=rust /usr/local/cargo /usr/local/cargo
 RUN npm install --global --no-fund --no-audit "t3@$T3_VERSION" "@anthropic-ai/claude-code@$CLAUDE_VERSION" \
-      "@openai/codex@$CODEX_VERSION" "typescript@$TYPESCRIPT_VERSION" \
+      "@openai/codex@$CODEX_VERSION" "typescript@$TYPESCRIPT_VERSION" "bun@$BUN_VERSION" "@types/bun@$BUN_VERSION" \
  && npm cache clean --force \
- && pip install --break-system-packages --no-cache-dir "uv==$UV_VERSION"
+ && pip install --break-system-packages --no-cache-dir "uv==$UV_VERSION" "ruff==$RUFF_VERSION" "ty==$TY_VERSION" "hypothesis==$HYPOTHESIS_VERSION"
 RUN case "$TARGETARCH" in amd64) dir=linux-x64 file=cli_linux_x64 sum=$AGY_SHA512_amd64 ;; arm64) dir=linux-arm file=cli_linux_arm64 sum=$AGY_SHA512_arm64 ;; esac \
  && curl -fsSL -o /tmp/agy.tgz "https://storage.googleapis.com/antigravity-public/antigravity-cli/$AGY_BUILD/$dir/$file.tar.gz" \
  && echo "$sum  /tmp/agy.tgz" | sha512sum -c - \
@@ -60,7 +69,7 @@ FROM tools AS sandbox
 COPY --from=venus /opt/venus /opt/venus
 RUN f=$(ls /opt/venus/share/vulkan/icd.d/*.json 2>/dev/null); [ -z "$f" ] || { \
       ln -sf "$f" /usr/share/vulkan/icd.d/virtio_icd.json && apt-get update -q && apt-get install -qy --no-install-recommends libxcb-keysyms1 && rm -rf /var/lib/apt/lists/*; }
-COPY box clock browser.json /opt/ahbs/
+COPY box clock code browser.json /opt/ahbs/
 RUN /opt/ahbs/box versions > /opt/ahbs/versions.txt && cat /opt/ahbs/versions.txt \
  && mkdir -p /etc/codex /etc/claude-code \
  && /opt/ahbs/clock config codex > /etc/codex/requirements.toml \
@@ -77,7 +86,7 @@ RUN npm install --global --no-fund --no-audit "@earendil-works/pi-coding-agent@$
  && npm cache clean --force && pi --version && opencode --version
 
 FROM vmtools AS vm
-COPY box clock browser.json init /opt/ahbs/
+COPY box clock code browser.json init /opt/ahbs/
 COPY lab agent /usr/local/bin/
 RUN /opt/ahbs/box versions > /opt/ahbs/versions.txt && cat /opt/ahbs/versions.txt \
  && mkdir -p /etc/codex /etc/claude-code \

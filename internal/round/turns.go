@@ -43,12 +43,13 @@ type Schedule struct {
 	Turns                  []Turn
 	Budget, Grace, Judging time.Duration
 	Silence                time.Duration
+	Call                   time.Duration
 }
 
 // At returns the schedule for a pace. At 8, which is for trying out a round, every
 // time is an eighth. Saving an entry and judging it take some minutes at any pace.
 func At(pace int) Schedule {
-	s := Schedule{slices.Clone(Turns), Budget, Grace, Judging, Silence}
+	s := Schedule{slices.Clone(Turns), Budget, Grace, Judging, Silence, Call}
 	if pace <= 1 {
 		return s
 	}
@@ -57,6 +58,7 @@ func At(pace int) Schedule {
 		s.Turns[i].At /= p
 		s.Turns[i].Max /= p
 	}
+	s.Call = max(s.Call/p, 15*time.Second)
 	s.Silence = max(s.Silence/p, 90*time.Second)
 	s.Budget, s.Grace, s.Judging = s.Budget/p, max(s.Grace/p, 30*time.Second), max(s.Judging/p, 28*time.Minute)
 	return s

@@ -21,6 +21,12 @@ type Tokens struct {
 	Calls                                                           int64
 }
 
+// Scaled is an estimate: the same mix, for a total that was counted elsewhere.
+func (t Tokens) Scaled(by float64) Tokens {
+	n := func(v int64) int64 { return int64(float64(v) * by) }
+	return Tokens{Fresh: n(t.Fresh), CacheRead: n(t.CacheRead), CacheWrite: n(t.CacheWrite), CacheWriteLong: n(t.CacheWriteLong), Output: n(t.Output), Reasoning: n(t.Reasoning), Calls: t.Calls}
+}
+
 func (t *Tokens) add(o Tokens) {
 	t.Fresh += o.Fresh
 	t.CacheRead += o.CacheRead

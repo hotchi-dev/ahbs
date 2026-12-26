@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -274,7 +275,11 @@ func TestApp(t *testing.T) {
 		t.Fatal("no record of the memory over time:", files)
 	}
 	b, _ := os.ReadFile(files[0])
-	if l := strings.Split(strings.TrimSpace(string(b)), "\n"); len(l) < 3 || number(strings.Split(l[len(l)-1], ",")[1]) < 60<<20 {
+	most, rows := uint64(0), strings.Split(strings.TrimSpace(string(b)), "\n")[1:]
+	for _, l := range rows { // the last can be from the moment it gave its memory back
+		most = max(most, number(strings.Split(l, ",")[1]))
+	}
+	if len(rows) < 2 || most < 60<<20 {
 		t.Errorf("the 60 MiB are not in the record: %s", b)
 	}
 	if exit, _ := c.app([]string{"/no/such/program"}); exit != 127 {
@@ -440,28 +445,61 @@ func TestCallsAreReported(t *testing.T) {
 	} {
 		got = nil
 		first, second := c.ask(t, h, in[0]), c.ask(t, h, in[1])
-		if len(got) != 2 || got[0] != "POST "+round.CallPath+"?id=7&server=browser" || got[1] != "POST "+round.CallPath+"?ended=1&id=7&server=browser" {
+		if len(got) != 2 || got[0] != "POST "+round.CallPath+"?agent=&id=7&server=browser" || got[1] != "POST "+round.CallPath+"?agent=&ended=1&id=7&server=browser" {
 			t.Errorf("%s: %q", h, got)
 		}
 		if strings.Contains(first, "deny") || h == "antigravity" && second != "{}\n" || h == "claude" && second != "" {
 			t.Errorf("%s: %q %q", h, first, second)
 		}
 	}
-	got = nil
-	for h, in := range map[string]string{"claude": own("PreToolUse", "mcp__memory__store"), "codex": own("PreToolUse", "mcp__memory__store"), "antigravity": ag("PreToolUse", "memory")} {
-		if s := c.ask(t, h, in); !strings.Contains(s, `"deny"`) {
-			t.Errorf("%s may use a server of its own: %q", h, s)
+	eager := func(tool string) string {
+		return `{"hookEventName":"PreToolUse","toolCall":{"id":"7","name":"` + tool + `","args":{}}}`
+	}
+	for _, x := range [][2]string{{"claude", own("PreToolUse", "mcp__memory__store")}, {"codex", own("PreToolUse", "mcp__memory__store")}, {"antigravity", ag("PreToolUse", "memory")}, {"antigravity", eager("mcp_memory_store")}} {
+		if s := c.ask(t, x[0], x[1]); !strings.Contains(s, `"deny"`) {
+			t.Errorf("%s may use a server of its own: %q", x[0], s)
 		}
 	}
+	if s := c.ask(t, "antigravity", eager("mcp_docs_query-docs")); s != "{}\n" {
+		t.Errorf("antigravity may not use docs: %q", s)
+	}
+	// Language servers are work, and whoever does something else does not wait.
+	got = nil
+	c.ask(t, "claude", own("PreToolUse", "mcp__code__symbols"))
 	c.ask(t, "claude", own("PreToolUse", "Bash"))
+	c.ask(t, "claude", `{"hook_event_name":"PostToolBatch","agent_id":"x"}`)
+	c.ask(t, "antigravity", `{"hookEventName":"PreInvocation"}`)
+	if want := []string{"POST " + round.CallPath + "?agent=&ended=all", "POST " + round.CallPath + "?agent=&ended=all", "POST " + round.CallPath + "?agent=x&ended=all", "POST " + round.CallPath + "?agent=&ended=all"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	got = nil
 	at(4 * time.Hour)
 	c.ask(t, "claude", own("PreToolUse", "mcp__docs__query-docs"))
-	if len(got) != 0 {
-		t.Errorf("reported: %q", got)
+	if strings.Contains(strings.Join(got, " "), "id=") {
+		t.Errorf("a refused call was reported: %q", got)
 	}
 	at(time.Minute)
 	c.box = "http://127.0.0.1:1"
 	if s := c.ask(t, "claude", own("PreToolUse", "mcp__docs__query-docs")); s != "" {
 		t.Errorf("without a sandbox: %q", s)
+	}
+}
+
+// In the last minutes of a turn every harness can still commit, and nothing else.
+func TestOnlyCommitsAtTheEnd(t *testing.T) {
+	c, at := fixture(t)
+	os.WriteFile(c.turns, []byte(fmt.Sprintf(`{"Turn":3,"Since":%q,"Max":%d}`, begin.Format(time.RFC3339), 90*time.Minute)), 0o644)
+	at(91 * time.Minute)
+	for cmd, ok := range map[string]bool{"git add -A": true, `git commit -m "done"`: true, "git add -A && make test": false, "git add -A\nmake test": false, "git add . & make": false, "make test": false, "git push": false} {
+		b, _ := json.Marshal(cmd)
+		for h, in := range map[string]string{
+			"claude":      `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":` + string(b) + `}}`,
+			"codex":       `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":` + string(b) + `}}`,
+			"antigravity": `{"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":` + string(b) + `}}}`,
+		} {
+			if s := c.ask(t, h, in); strings.Contains(s, "deny") == ok {
+				t.Errorf("%s, %q: %s", h, cmd, s)
+			}
+		}
 	}
 }
