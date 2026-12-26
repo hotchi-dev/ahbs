@@ -16,7 +16,9 @@ spreads the sessions over as many computers as you have.
 | [`nodes/`](nodes/k3s.yaml) | limits for nodes that are Kubernetes clusters |
 | [`t3/`](t3/codex) | what T3 Code needs in a sandbox |
 
-Credits are in [THIRD_PARTY.md](THIRD_PARTY.md).
+The code, tasks and rules are under the [MIT license](LICENSE), except
+`skills/property-based-testing`, which is CC BY-SA 4.0. Credits are in
+[THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Set up your nodes
 
