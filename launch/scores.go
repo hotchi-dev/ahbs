@@ -125,6 +125,12 @@ func (l *launcher) entries() (rows [][]string, bad []error, err error) {
 			bad = append(bad, err)
 			continue
 		}
+		if _, err := os.Stat(filepath.Join(dir, "models.jsonl")); err == nil { // every session is counted by the same rules
+			if err := (&session{dir: dir}).recount(); err != nil {
+				bad = append(bad, fmt.Errorf("%s: %w", s.ID, err))
+				continue
+			}
+		}
 		var st boxState
 		var used usage.Report
 		var tokens struct{ Total usage.Total }

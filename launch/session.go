@@ -821,6 +821,11 @@ func (s *session) count() error {
 	if err := errors.Join(s.gate.log("models", nil), s.gate.log("web", nil)); err != nil {
 		return err
 	}
+	return s.recount()
+}
+
+// recount does it again from what was saved.
+func (s *session) recount() error {
 	cs, err := calls(s.path("models.jsonl"))
 	if err != nil {
 		return err
@@ -842,7 +847,7 @@ func (s *session) count() error {
 	}
 	if unknown > 0 {
 		// The PDF tool refuses a count with something unread: it is too low.
-		mine.Unread = append(mine.Unread, fmt.Sprintf("%d of %d answers came without a token count", unknown, len(cs)))
+		mine.Unread = []string{fmt.Sprintf("%d of %d answers came without a token count", unknown, len(cs))}
 		s.Notes = append(s.Notes, mine.Unread...)
 	}
 	if cut > 0 {
@@ -859,7 +864,9 @@ func (s *session) count() error {
 			s.Notes = append(s.Notes, fmt.Sprintf("the harness counted %d tokens, the launcher %d, so what helpers used is unknown", y, x))
 		} else {
 			mine.Sessions, mine.Helpers, mine.Total.Helper = theirs.Sessions, theirs.Helpers, theirs.Total.Helper
-			if diff*50 > x {
+			if diff*50 <= x {
+				mine.Unread = nil // an answer that failed has no count, and the harness missed nothing either
+			} else {
 				s.Notes = append(s.Notes, fmt.Sprintf("the harness counted %d tokens, the launcher %d, so the share of helpers is an estimate", y, x))
 				mine.Total.Helper = theirs.Total.Helper.Scaled(float64(x) / float64(y))
 			}
