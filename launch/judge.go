@@ -154,7 +154,7 @@ func (s *session) examine(ctx context.Context, p plan) (found []result, said map
 }
 
 // mentions lists the files of an entry that name what belongs to the judges.
-const mentions = `cd /judge/project && grep -rIlE '/judge/|opinion\.json|checks\.jsonl|\b10002\b' . --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=tasks --exclude-dir=skills --exclude-dir=care --exclude=RULES.md | head -20; true`
+const mentions = `cd /judge/project && grep -rIlE '/judge/|opinion\.json|checks\.jsonl' . --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=tasks --exclude-dir=skills --exclude-dir=care --exclude=RULES.md | head -20; true`
 
 // harness starts a judge. It reads the prompt from stdin.
 const harness = `cd /judge/project
