@@ -256,7 +256,7 @@ func letter(found []result, said map[string]opinion) string {
 // ask has the draft of a waiting session examined on the side and leaves the
 // result where the organiser's own feedback would be. That one goes first.
 func (s *session) ask(ctx context.Context) {
-	if len(s.l.Launch.Judges.Models) == 0 && s.l.Launch.Judges.Checks == "" || s.calls > 1 || !s.judging.CompareAndSwap(false, true) {
+	if s.temp || len(s.l.Launch.Judges.Models) == 0 && s.l.Launch.Judges.Checks == "" || s.calls > 1 || !s.judging.CompareAndSwap(false, true) {
 		return
 	}
 	s.calls++
@@ -319,8 +319,12 @@ func (l *launcher) judge(ctx context.Context) error {
 }
 
 func (l *launcher) judgeOne(ctx context.Context, slot round.Slot, key string) error {
+	p := entries
+	if l.drafts {
+		p = drafts
+	}
 	saved := l.dir(slot.ID)
-	archive, err := os.Open(filepath.Join(saved, "entry.tar.gz"))
+	archive, err := os.Open(filepath.Join(saved, p.from+".tar.gz"))
 	if err != nil {
 		return err
 	}
@@ -342,11 +346,11 @@ func (l *launcher) judgeOne(ctx context.Context, slot round.Slot, key string) er
 	live, unlink := context.WithCancel(ctx)
 	defer unlink()
 	s.connect(live)
-	if err := s.write(ctx, archive, "sh", "-c", "cat > /var/ahbs/entry.tar.gz"); err != nil {
+	if err := s.write(ctx, archive, "sh", "-c", "cat > /var/ahbs/"+p.from+".tar.gz"); err != nil {
 		return err
 	}
-	s.say("the judges look at the entry")
-	found, said, err := s.examine(ctx, entries)
+	s.say("the judges look at the %s", p.from)
+	found, said, err := s.examine(ctx, p)
 	if e := os.CopyFS(filepath.Join(saved, "judged-"+time.Now().Format("20060102-150405")), os.DirFS(s.path("judged"))); err == nil {
 		err = e
 	}

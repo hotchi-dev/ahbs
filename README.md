@@ -15,6 +15,7 @@ spreads the sessions over as many computers as you have.
 | [`launch/`](launch/main.go) | runs the sessions and saves what they made |
 | [`image/`](image/Containerfile), [`box/`](box/main.go) | the sandbox, and the program that looks after it from inside |
 | [`lab/`](tasks/infra/LAB.md) | four Linux distributions as micro VMs inside a sandbox, with cables to cut and clocks to move |
+| [`judge/`](judge/draft.md) | what the AI judges are told about drafts and entries |
 | [`clock/`](clock/main.go) | tells each agent the time, its budget and its resource use on every turn |
 | [`usage/`](usage/usage.go) | counts tokens and prices them at API rates |
 | [`nodes/`](nodes/k3s.yaml) | limits for nodes that are Kubernetes clusters |
@@ -54,6 +55,8 @@ every `*.local.json` and `*.local.yaml` file, `.env` and `results/`.
 | `models.url` | a service with the Anthropic, OpenAI and Gemini APIs, such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) |
 | `models.key_file` | file with its key, as plain text or JSON with `apiKey` |
 | `deny_hosts` | web hosts sessions may not reach, subdomains included, and addresses such as `192.0.2.7` or `192.0.2.0/24`. A name does not cover other names of the same server, so add its address if nothing else shares it |
+| `judges.models` | the AI judges, Claude or GPT models. They judge one after the other and are the same for every session |
+| `judges.checks` | your own checks, a folder with one folder for each task and a program `run` in it. See below |
 | `templates` | private files from your own Git checkouts, which every session may read |
 
 A set is one task, language and run, built by every model. It never spans two
@@ -99,6 +102,9 @@ sends them. When the third ends, it saves the draft for the judges, says where i
 is and waits up to 45 minutes for their notes. So a session can take longer than
 its budget: about five hours if the lead uses all of it.
 
+With `judges` in the config the launcher has each draft judged itself, in the
+sandbox of its waiting session. Your own notes go first if you hand in some.
+
 While a wave runs:
 
 | Command | What it does |
@@ -106,6 +112,27 @@ While a wave runs:
 | `launch open ID` | shows a session's T3 Code in your browser. The contestant could change that page, so only look |
 | `launch feedback ID FILE` | hands over the judges' notes on the draft, which start the fourth turn |
 | `launch finish ID` | ends a session early and saves it |
+
+### Judging what is finished
+
+```sh
+bin/launch judge -wave 1 -yes         # or -only ID,ID, and -draft for the drafts
+```
+
+Each entry gets a fresh sandbox on the node that built it, one after the other.
+First your checks run, then each AI judge gets a new copy. What they say is saved
+in `judged-TIME/` next to the entry.
+
+`run` from your checks is started in the project as a user of its own, with `draft`
+or `entry` and the language as arguments. It prints one line of JSON for each check:
+
+```json
+{"check": "a machine loses power", "ok": false, "saw": "3 of 40 sessions stopped"}
+```
+
+Leave `ok` out when a check could not be tried. For a draft it has 15 minutes, for
+an entry an hour. The contestant reads these lines, so they must not say what the
+check does beyond its name. Do not publish the checks.
 
 ### What a sandbox is
 
@@ -179,9 +206,8 @@ sent each time. To use the clock elsewhere, write `clock config HARNESS` to:
   it starts the lab, cuts links, moves a clock, kills a machine and rents one.
 - Tested by killing the launcher during a session: the restarted one went on.
 - Not tested yet: pods, and sessions of full length.
-- The scripts that run judges and hidden checks are not here. The PDF skill
-  says which tables it needs from them. Hidden checks stay unpublished, or they
-  would stop being hidden.
+- The hidden checks are not here, or they would stop being hidden. The PDF skill
+  says which tables it needs from them and from the judges.
 
 `go test ./...` tests the tools. `skills/ahbs/scripts/study.sh test` tests the
 PDF. `tasks/route/java/test.sh` tests the Java bridge.

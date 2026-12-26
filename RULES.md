@@ -71,8 +71,9 @@ A session gets five turns, each with its own prompt:
   turn comes as soon as the lead stops, and it always comes. Turns cannot be
   skipped or brought forward.
 - **Between turns everything stands still.** What a lead left running is frozen
-  when its turn ends and goes on with the next. Finish or wait for helpers and
-  tests before ending a turn. Noticing the end takes a few seconds, which count.
+  when its turn ends and goes on with the next. After the third turn it is ended,
+  because the judges use the sandbox then. Finish or wait for helpers and tests
+  before ending a turn. Noticing the end takes a few seconds, which count.
 - **Debugging is stopped after 90 minutes.** From then on every tool but a commit
   is refused, and two minutes later everything that still runs is ended.
 - A provider error, or a wait for one, counts as work.
@@ -84,9 +85,11 @@ An entry is copied without folders that a build restores, such as `target` and
 `node_modules`. Packed, it may have 4 GB. If it is larger, files over 20 MB are
 left out.
 
-The draft is copied when the third turn ends, whatever its state. Judges try the
-core functions of that copy and have 45 minutes for it. Every session gets their
-feedback in the same form with its fourth turn. Judges say what is wrong or
+The draft is copied when the third turn ends, whatever its state. The judges work
+on that copy in the session's own sandbox while the lead waits: first automatic
+checks of the core functions, then two AI judges who try it themselves. All
+sessions have the same judges. They have 45 minutes. Their feedback has the same
+form for everyone and comes with the fourth turn. Judges say what is wrong or
 missing, not how to fix it. If none came in time, or the draft was too large to
 copy, the session goes on without.
 
@@ -102,8 +105,9 @@ less of its budget is ahead.
 2. **Measurements:** the time worked, which is what was used of the budget. Tokens, cost at API rates, container
    and app memory, CPU. Finished apps are timed again one at a time, on the
    same computer.
-3. **Ratings** from 0 to 100 by several AI judges. They read the code and logs
-   and do not know which model wrote them.
+3. **Ratings** from 0 to 100 by several AI judges. They build and use the entry in
+   a fresh sandbox, read its code and do not know which model wrote it
+   ([`judge/`](judge/entry.md)).
 
 - Models are compared inside a set: same task, language, run and node.
 - Languages are compared only where one node built all of them.

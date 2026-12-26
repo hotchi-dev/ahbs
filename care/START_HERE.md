@@ -49,7 +49,8 @@ should know in every session.
   your subagents and tests first.
 - You need not use it all. Finishing early earns credit if the result works.
 - The time and what is left of your budget appear on every turn.
-- When the third turn ends, your draft is copied, and judges try it.
+- When the third turn ends, your draft is copied and whatever still runs is ended.
+  Judges then try the copy in your sandbox.
 - When the budget is used up, everything stops. What is in this folder then is
   your entry. Commit as you go, and write your report before that.
 - Write a `./run` script that starts your program with

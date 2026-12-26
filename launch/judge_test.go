@@ -12,6 +12,7 @@ import (
 func court(t *testing.T) *scene {
 	s := stage(t)
 	s.Task, s.record.Language = "infra", "go"
+	s.temp = false
 	d := t.TempDir()
 	os.MkdirAll(filepath.Join(d, "infra", "lib"), 0o755)
 	os.WriteFile(filepath.Join(d, "infra", "run"), []byte("#!/bin/sh\n"), 0o755)

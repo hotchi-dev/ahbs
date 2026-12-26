@@ -59,7 +59,7 @@ func (l *launcher) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if out, err := output(exec.CommandContext(ctx, "git", "-C", l.root, "status", "--porcelain", "--", "RULES.md", "round.json", "care", "tasks", "skills")); err != nil || out != "" {
+	if out, err := output(exec.CommandContext(ctx, "git", "-C", l.root, "status", "--porcelain", "--", "RULES.md", "round.json", "care", "judge", "tasks", "skills")); err != nil || out != "" {
 		return errors.Join(err, fmt.Errorf("commit these first, sessions get the committed version:\n%s", out))
 	}
 	if err := os.MkdirAll(l.results, 0o755); err != nil {
