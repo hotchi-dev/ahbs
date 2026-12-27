@@ -68,6 +68,12 @@ $S collect DIR ENTRIES SCORES CELLS [USAGE]   # writes DIR/runs.csv
   each `cell_id` with `/<repeat>`. Add `app_s` when app speed was measured.
 - Add a `machine` column when runs were spread out. A set of models split over
   machines is refused. Languages split over machines leave the language test.
+- For memory over time add `own_MiB`, `own_avg_MiB`, `rss_avg`, `rss_own` and
+  `rss_own_avg`: the container's highest and average without the file cache that can go
+  at once, then the app's average, and its highest and average without that cache.
+  The container's average with it comes from the trace. A `model` study then shows
+  averages and maxima with and without cache, and lists them for every run on one more
+  page. So its details have to fit on one page.
 - Every run must match exactly one container trace. A token record with an
   unread session or an unpriced model is refused, because its total would be
   too low. Fix the source. Never fill in a number by hand.

@@ -10,6 +10,14 @@ import (
 
 var names = map[string]string{"go": "Go", "rust": "Rust", "python": "Python", "typescript": "TypeScript", "javascript": "JavaScript", "csharp": "C#", "cpp": "C++"}
 
+// ShortLang is for narrow columns.
+func ShortLang(l string) string {
+	if s := map[string]string{"typescript": "TS", "javascript": "JS", "python": "Py"}[l]; s != "" {
+		return s
+	}
+	return Lang(l)
+}
+
 // Lang is a language's display name.
 func Lang(id string) string {
 	if n := names[id]; n != "" {

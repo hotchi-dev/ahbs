@@ -4,15 +4,20 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"math"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"ahbs/study"
 )
+
+// without has the column that is shown in brackets beside another.
+var without = map[string]string{"container_avg_mib": "container_own_avg_mib", "container_mib": "container_own_mib", "app_avg_mib": "app_own_avg_mib", "app_mib": "app_own_mib"}
 
 // leaks are strings a shared PDF must never carry.
 var leaks = regexp.MustCompile(`(?i)/home/|/Users/|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\bw\d\d-s\d\b|\bsk-[a-z0-9]|\bgh[opsur]_[a-z0-9]{20}|\bgithub_pat_|\bAKIA[0-9A-Z]{16}|\bxox[abp]-|-----BEGIN`)
@@ -31,6 +36,9 @@ func check(s *study.Study, dir, pdf string) error {
 		return fmt.Errorf("want %d pages and at most %d, have %d", s.Pages(), s.MaxPages(), len(pages))
 	}
 	raw1 := len(pages) - len(s.Programs)
+	if s.HasMemory {
+		raw1-- // the last page has the memory of both
+	}
 	squash := func(t string) string { return strings.Join(strings.Fields(t), " ") }
 	lines := make([][]string, len(pages))
 	for i, p := range pages {
@@ -76,6 +84,15 @@ func check(s *study.Study, dir, pdf string) error {
 		}
 		fail("page %d has no row %q", page+1, end)
 	}
+	beside := func(page int, part string) { // two tables share the lines of that page
+		checked++
+		for _, l := range lines[page] {
+			if strings.Contains(l+" ", " "+strings.TrimSpace(part)+" ") {
+				return
+			}
+		}
+		fail("page %d has no row with %q", page+1, part)
+	}
 	for i, p := range s.Programs {
 		sum := map[string]map[string]float64{}
 		n := map[string]map[string]float64{}
@@ -107,6 +124,13 @@ func check(s *study.Study, dir, pdf string) error {
 			}
 			expect(raw1+i, strings.Join(cells, " "))
 			keys := []string{"rating", "wall_min", "cpu_s", "container_mib", "peak_60s", "app_mib", "lines", "test_pct"}
+			if s.HasMemory {
+				keys = append(keys, "container_avg_mib", "container_own_mib", "container_own_avg_mib", "app_avg_mib", "app_own_mib", "app_own_avg_mib")
+				gib := func(v float64) string { return fmt.Sprintf("%.1f", v/1024) }
+				beside(len(pages)-1, strings.Join([]string{study.ShortLang(r["language"]),
+					given(r["container_avg_mib"], gib), given(r["container_own_avg_mib"], gib), given(r["container_mib"], gib), given(r["container_own_mib"], gib),
+					given(r["app_avg_mib"], small), given(r["app_own_avg_mib"], small), given(r["app_mib"], small), given(r["app_own_mib"], small)}, " "))
+			}
 			if s.HasCost {
 				keys = append(keys, "input_tokens", "output_tokens", "cost_usd")
 			}
@@ -126,6 +150,7 @@ func check(s *study.Study, dir, pdf string) error {
 			}
 		}
 		show := map[string]func(float64) string{"wall_min": whole, "cpu_s": whole, "container_mib": whole, "lines": whole, "app_mib": small,
+			"container_avg_mib": whole, "container_own_mib": whole, "container_own_avg_mib": whole, "app_avg_mib": small, "app_own_mib": small, "app_own_avg_mib": small,
 			"test_pct":      func(v float64) string { return fmt.Sprintf("%.1f%%", v) },
 			"input_tokens":  func(v float64) string { return fmt.Sprintf("%.1f", v/1e6) },
 			"output_tokens": func(v float64) string { return whole(v / 1e3) },
@@ -150,6 +175,25 @@ func check(s *study.Study, dir, pdf string) error {
 			var ids []string
 			for _, g := range groups {
 				ids = append(ids, g.ID)
+			}
+			pair, paired := without[k]
+			if s.HasMemory && paired || slices.Contains(slices.Collect(maps.Values(without)), k) {
+				if !s.HasMemory || !paired {
+					continue // it is shown beside the other
+				}
+				row = func(ids []string) string {
+					var c []string
+					for _, id := range ids {
+						for i, k := range []string{k, pair} {
+							t := "–"
+							if n[id][k] > 0 {
+								t = f(sum[id][k] / n[id][k])
+							}
+							c = append(c, []string{t, "(" + t + ")"}[i])
+						}
+					}
+					return strings.Join(c, " ")
+				}
 			}
 			expect(0, row(ids))
 			if s.ByModel() {

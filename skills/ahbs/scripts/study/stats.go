@@ -24,7 +24,24 @@ func Rating(r Run) float64    { return r.Rating }
 func Container(r Run) float64 { return r.Container }
 func App(r Run) float64       { return r.App }
 func Wall(r Run) float64      { return r.Wall }
-func Cost(r Run) float64      { return r.Cost }
+
+func ContainerAvg(r Run) float64    { return r.ContainerAvg }
+func ContainerOwn(r Run) float64    { return r.ContainerOwn }
+func ContainerOwnAvg(r Run) float64 { return r.ContainerOwnAvg }
+func AppAvg(r Run) float64          { return r.AppAvg }
+func AppOwn(r Run) float64          { return r.AppOwn }
+func AppOwnAvg(r Run) float64       { return r.AppOwnAvg }
+
+func Cost(r Run) float64 { return r.Cost }
+
+// AppPeak is what programs are compared by: without file cache where that is known,
+// because the system can take it back.
+func (s *Study) AppPeak() func(Run) float64 {
+	if s.HasMemory {
+		return AppOwn
+	}
+	return App
+}
 
 const shuffles = 20000
 
@@ -68,7 +85,7 @@ func (q split) sets(f func(Run) float64) ([][]float64, int) {
 
 func (s *Study) measure() error {
 	all := []Measure{
-		{Name: "App peak memory", Word: "app memory", Get: App},
+		{Name: "App peak memory", Word: "app memory", Get: s.AppPeak()},
 		{Name: "CPU time", Word: "CPU time", Get: func(r Run) float64 { return r.CPU }},
 		{Name: "Lines added", Word: "lines added", Get: func(r Run) float64 { return r.Lines }},
 		{Name: "Test share of code", Word: "test share", Get: func(r Run) float64 { return r.TestPct }},
@@ -83,6 +100,10 @@ func (s *Study) measure() error {
 	if s.HasCost {
 		all = append(all, Measure{Name: "Output tokens", Word: "output tokens", Get: func(r Run) float64 { return r.Output }},
 			Measure{Name: "Cost at API rates", Word: "cost", Get: Cost})
+	}
+	if s.HasMemory {
+		all = append(all, Measure{Name: "App avg memory", Word: "app average memory", Get: AppOwnAvg},
+			Measure{Name: "Container avg memory", Word: "container average memory", Get: ContainerOwnAvg})
 	}
 	done, n := s.split().sets(Rating)
 	s.CompleteSets, s.AllSets = len(done), n
