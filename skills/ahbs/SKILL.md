@@ -1,6 +1,6 @@
 ---
 name: ahbs
-description: Produce the AHBS (Agent Hackathon and Benchmark Sandbox) results PDF from hackathon runs. Collects container traces, tokens, ratings and hidden-check outcomes, draws the dark study PDF and checks it against the raw rows. Use after a hackathon round or to redo its PDF.
+description: Produce the AHBS (Agent Hackathon and Benchmark Sandbox) results PDF and interactive web page from hackathon runs. Collects container traces, tokens, ratings and hidden-check outcomes, draws the dark study PDF and checks it against the raw rows. Use after a hackathon round or to redo its PDF.
 ---
 
 # AHBS results PDF
@@ -97,11 +97,17 @@ sentences, numbers with units, no introduction, no mention of who asked.
 ## 4. Render and check
 
 ```sh
-$S render DIR     # DIR/study.pdf and DIR/pages/*.png
+$S render DIR     # DIR/study.pdf, DIR/pages/*.png and DIR/study.html
 ```
 
+`study.html` has the same numbers as an interactive page: filters, every measure as a
+chart, two measures against each other, and each run with its memory and CPU over time.
+It is one file with the data in it as JSON, so it opens without a network and can be
+sent as it is. A reader can save the data from it as CSV or JSON. The course of each run
+comes from `DIR/courses.json`, which `round` writes. Without it the page says so.
+
 It stops if a page overflows, a word overlaps or leaves the margin, a table row
-differs from `runs.csv`, or a forbidden string appears. Shorten the text rather
+differs from `runs.csv`, or a forbidden string appears. The page is checked for the same. Shorten the text rather
 than the font. Then look at every page image yourself, because the check cannot
 judge whether a chart reads well.
 

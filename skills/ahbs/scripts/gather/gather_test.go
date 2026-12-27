@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ahbs/study"
 )
@@ -18,8 +20,27 @@ func TestMeanMemory(t *testing.T) {
 		fmt.Fprintf(&b, line, i, mib<<20, 900<<20, mib == 900)
 	}
 	s, err := summarize(strings.NewReader(b.String()))
-	if err != nil || s.MeanMiB != 200 || s.PeakMiB != 900 {
+	if err != nil || s.MeanMiB != 200 || s.PeakMiB != 900 || s.Avg != .0005 {
 		t.Errorf("%+v %v", s, err)
+	}
+}
+
+func TestCourse(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "resources.jsonl")
+	var b strings.Builder
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 4800 { // 80 minutes with one core at work, the last 20 of them waiting
+		fmt.Fprintf(&b, `{"At":%q,"CPUUsec":%d,"MemoryBytes":%d,"Waiting":%t}`+"\n", at.Add(time.Duration(i)*time.Second).Format(time.RFC3339), i*1e6, (100+i%2*10)<<20, i >= 3600)
+	}
+	if err := os.WriteFile(p, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := course(p)
+	if err != nil || len(c.Memory) < buckets || len(c.Memory) > buckets+1 || c.Memory[9] != 105 || c.Top[9] != 110 || c.Cores[9] != 1 {
+		t.Fatalf("%d points, %+v %v", len(c.Memory), c, err)
+	}
+	if len(c.Waits) != 1 || math.Abs(float64(c.Waits[0][0])*c.Step-60) > .5 || c.Waits[0][1] < buckets-1 {
+		t.Errorf("%v of %v minutes", c.Waits, c.Step)
 	}
 }
 

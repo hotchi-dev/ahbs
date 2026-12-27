@@ -133,6 +133,13 @@ func TestDrawThenCheckThenTamper(t *testing.T) {
 			if err := check(load(t, dir), dir, pdf); err != nil {
 				t.Fatal(err)
 			}
+			page := filepath.Join(dir, "study.html")
+			if err := web(load(t, dir), dir, page); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkWeb(load(t, dir), dir, page); err != nil {
+				t.Fatal(err)
+			}
 			tamper := map[string]string{"rating": "61.7", "container_mib": "3456", "lines": "4321"}
 			if name == "by model" {
 				tamper["container_avg_mib"], tamper["container_own_mib"], tamper["app_own_avg_mib"] = "1111", "1500", "19.9"
@@ -141,6 +148,9 @@ func TestDrawThenCheckThenTamper(t *testing.T) {
 				bad := copyOf(t, dir, func(r [][]string) { set(r, 5, column, value) })
 				if err := check(load(t, bad), bad, pdf); err == nil || !strings.Contains(err.Error(), "has no row") {
 					t.Errorf("a changed %s was not noticed: %v", column, err)
+				}
+				if err := checkWeb(load(t, bad), bad, page); err == nil || !strings.Contains(err.Error(), "study.html has "+column) {
+					t.Errorf("a changed %s was not noticed in the page: %v", column, err)
 				}
 			}
 		})
@@ -164,6 +174,39 @@ func TestMachinesAndSets(t *testing.T) {
 	})
 	if deck := load(t, split).EffectsDeck(); !strings.Contains(deck, "18 matched sets of four") || !strings.Contains(deck, "12 (backend) and 8 (simulator)") {
 		t.Error(deck)
+	}
+}
+
+// The page is one file that loads nothing, and text in the data stays text.
+func TestWebPage(t *testing.T) {
+	dir := byModel(t)
+	write(t, filepath.Join(dir, "courses.json"), `{"route/a/high/rust/1":{"step":1,"memory":[100,200],"top":[150,250],"cores":[1,2],"waits":[[1,1]]}}`)
+	s := load(t, dir)
+	page := filepath.Join(dir, "study.html")
+	s.Details[0].Points = []string{`</script><script>alert(1)</script>`}
+	if err := web(s, dir, page); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(page)
+	if strings.Contains(string(b), "alert(1)</script>") || !strings.Contains(string(b), `"route/a/high/rust/1":{"step":1`) {
+		t.Error("the data ends its own element, or a run's course is missing")
+	}
+	if err := checkWeb(s, dir, page); err != nil {
+		t.Error(err)
+	}
+	s.Forbid = []string{"secret-host"}
+	for what, point := range map[string]string{"a forbidden name": "on secret-host", "an address": "at 10.1.2.3"} {
+		s.Details[0].Points = []string{point}
+		if err := web(s, dir, page); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkWeb(s, dir, page); err == nil {
+			t.Errorf("the page got through with %s", what)
+		}
+	}
+	os.WriteFile(page, append(b, `<img src="https://example.com/x.png">`...), 0o644)
+	if err := checkWeb(s, dir, page); err == nil || !strings.Contains(err.Error(), "loads something") {
+		t.Errorf("a page that loads something was accepted: %v", err)
 	}
 }
 

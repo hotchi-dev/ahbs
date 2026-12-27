@@ -90,7 +90,7 @@ func summarize(r io.Reader) (summary, error) {
 		return summary{}, errors.New("fewer than two samples")
 	}
 	out := summary{Samples: len(s), CPU: float64(s[0].CPU) / 1e6}
-	held, working := 0.0, 0
+	held, working, worked := 0.0, 0, 0.0
 	for i, p := range s {
 		out.PeakMiB = max(out.PeakMiB, float64(p.Peak)/(1<<20))
 		if !p.Waiting {
@@ -109,6 +109,9 @@ func summarize(r io.Reader) (summary, error) {
 		gap := p.At.Sub(s[i-1].At).Seconds()
 		if gap <= 0 {
 			continue
+		}
+		if !p.Waiting {
+			worked += gap
 		}
 		if p.CPU < s[i-1].CPU { // counter reset: keep the work, infer no rate
 			out.CPU += float64(p.CPU) / 1e6
@@ -134,7 +137,7 @@ func summarize(r io.Reader) (summary, error) {
 	}
 	out.P10, out.P60 = window(10), window(60)
 	out.Span = s[len(s)-1].At.Sub(s[0].At).Seconds()
-	out.Avg = out.CPU / out.Span
+	out.Avg = out.CPU / max(1, worked) // the trace does not count what others use while the lead waits
 	out.MeanMiB = held / float64(max(1, working))
 	return out, nil
 }
@@ -217,6 +220,7 @@ func collect(args []string) error {
 	scores := fs.String("scores", "", "judge medians (entry_scores.csv)")
 	cells := fs.String("cells", "", "withheld outcomes (cells.csv)")
 	tokens := fs.String("usage", "", "folder of <slot>.json files from `clock usage`")
+	traces := fs.String("traces", "", "folder with <slot>/resources.jsonl, for each run's course in the web page")
 	fs.Parse(args)
 	if *dir == "" || *entries == "" || *scores == "" || *cells == "" {
 		return errors.New("collect needs -dir, -entries, -scores and -cells")
@@ -278,6 +282,7 @@ func collect(args []string) error {
 		head = append(head, "cached_tokens", "output_tokens", "helper_tokens", "cost_usd")
 	}
 	table := [][]string{head}
+	courses := map[string]study.Course{}
 	var bad []error
 	num := func(s string) float64 {
 		v, err := strconv.ParseFloat(s, 64)
@@ -345,9 +350,26 @@ func collect(args []string) error {
 			row = append(row, n(t.CacheRead), n(t.Output), n(t.Helper.input()+t.Helper.Output), strconv.FormatFloat(t.USD, 'f', 4, 64))
 		}
 		table = append(table, row)
+		if *traces != "" {
+			c, err := course(filepath.Join(*traces, e["slot"], "resources.jsonl"))
+			if err != nil {
+				bad = append(bad, fmt.Errorf("%s: %w", id, err))
+				continue
+			}
+			courses[study.Run{Program: p.ID, Model: e["model"], Effort: e["effort"], Language: e["language"], Repeat: e["repeat"]}.ID()] = c
+		}
 	}
 	if err := errors.Join(bad...); err != nil {
 		return err
+	}
+	if *traces != "" {
+		b, err := json.Marshal(courses)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(*dir, "courses.json"), b, 0o644); err != nil {
+			return err
+		}
 	}
 	f, err := os.Create(filepath.Join(*dir, "runs.csv"))
 	if err != nil {

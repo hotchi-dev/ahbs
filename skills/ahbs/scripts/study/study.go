@@ -36,6 +36,20 @@ type Run struct {
 	AppAvg, AppOwn, AppOwnAvg                   float64
 }
 
+// ID names a run in the web page and in courses.json.
+func (r Run) ID() string {
+	return strings.Join([]string{r.Program, r.Model, r.Effort, r.Language, r.Repeat}, "/")
+}
+
+// Course is a run's memory and CPU over time, in steps of so many minutes.
+type Course struct {
+	Step   float64   `json:"step"`
+	Memory []float64 `json:"memory"` // MiB with file cache, average of the step
+	Top    []float64 `json:"top"`    // the highest in it
+	Cores  []float64 `json:"cores"`
+	Waits  [][2]int  `json:"waits"` // steps in which the lead waited, first and last
+}
+
 // Set identifies the runs that differ only in what the study compares.
 func (s *Study) Set(r Run) string {
 	if s.ByModel() {
