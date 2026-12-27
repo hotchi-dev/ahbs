@@ -57,13 +57,16 @@ type sample struct {
 	At       time.Time
 	Peak     uint64 `json:"PeakBytes"`
 	CPU      uint64 `json:"CPUUsec"`
+	Memory   uint64 `json:"MemoryBytes"`
 	OOMKills uint64
+	Waiting  bool // the lead did not work
 }
 
 type summary struct {
 	Samples                         int
 	PeakMiB, CPU, P1, P10, P60, Avg float64
 	Span                            float64
+	MeanMiB                         float64 // while the lead worked
 	OOM                             uint64
 }
 
@@ -87,8 +90,13 @@ func summarize(r io.Reader) (summary, error) {
 		return summary{}, errors.New("fewer than two samples")
 	}
 	out := summary{Samples: len(s), CPU: float64(s[0].CPU) / 1e6}
+	held, working, worked := 0.0, 0, 0.0
 	for i, p := range s {
 		out.PeakMiB = max(out.PeakMiB, float64(p.Peak)/(1<<20))
+		if !p.Waiting {
+			held += float64(p.Memory) / (1 << 20)
+			working++
+		}
 		if i == 0 {
 			out.OOM = p.OOMKills
 			continue
@@ -101,6 +109,9 @@ func summarize(r io.Reader) (summary, error) {
 		gap := p.At.Sub(s[i-1].At).Seconds()
 		if gap <= 0 {
 			continue
+		}
+		if !p.Waiting {
+			worked += gap
 		}
 		if p.CPU < s[i-1].CPU { // counter reset: keep the work, infer no rate
 			out.CPU += float64(p.CPU) / 1e6
@@ -126,13 +137,14 @@ func summarize(r io.Reader) (summary, error) {
 	}
 	out.P10, out.P60 = window(10), window(60)
 	out.Span = s[len(s)-1].At.Sub(s[0].At).Seconds()
-	out.Avg = out.CPU / out.Span
+	out.Avg = out.CPU / max(1, worked) // the trace does not count what others use while the lead waits
+	out.MeanMiB = held / float64(max(1, working))
 	return out, nil
 }
 
 func peaks(root string, w io.Writer) error {
 	out := csv.NewWriter(w)
-	out.Write([]string{"slot", "path", "samples", "peak_MiB", "cpu_s", "peak1s", "peak10s", "peak60s", "avg", "span_s", "oom"})
+	out.Write([]string{"slot", "path", "samples", "peak_MiB", "cpu_s", "peak1s", "peak10s", "peak60s", "avg", "span_s", "oom", "mean_MiB"})
 	n := 0
 	err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
 		if err != nil || e.Name() != "resources.jsonl" {
@@ -151,7 +163,7 @@ func peaks(root string, w io.Writer) error {
 		rel, _ := filepath.Rel(root, dir)
 		f2 := func(v float64) string { return strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64) }
 		out.Write([]string{filepath.Base(dir), rel, strconv.Itoa(s.Samples), f2(s.PeakMiB), f2(s.CPU), f2(s.P1), f2(s.P10), f2(s.P60),
-			strconv.FormatFloat(s.Avg, 'f', 3, 64), strconv.FormatFloat(s.Span, 'f', 1, 64), strconv.FormatUint(s.OOM, 10)})
+			strconv.FormatFloat(s.Avg, 'f', 3, 64), strconv.FormatFloat(s.Span, 'f', 1, 64), strconv.FormatUint(s.OOM, 10), f2(s.MeanMiB)})
 		n++
 		return nil
 	})
@@ -208,6 +220,7 @@ func collect(args []string) error {
 	scores := fs.String("scores", "", "judge medians (entry_scores.csv)")
 	cells := fs.String("cells", "", "withheld outcomes (cells.csv)")
 	tokens := fs.String("usage", "", "folder of <slot>.json files from `clock usage`")
+	traces := fs.String("traces", "", "folder with <slot>/resources.jsonl, for each run's course in the web page")
 	fs.Parse(args)
 	if *dir == "" || *entries == "" || *scores == "" || *cells == "" {
 		return errors.New("collect needs -dir, -entries, -scores and -cells")
@@ -261,10 +274,15 @@ func collect(args []string) error {
 	if machines {
 		head = append(head, "machine")
 	}
+	_, memory := rows[0]["own_MiB"]
+	if memory {
+		head = append(head, "container_avg_mib", "container_own_mib", "container_own_avg_mib", "app_avg_mib", "app_own_mib", "app_own_avg_mib")
+	}
 	if *tokens != "" {
 		head = append(head, "cached_tokens", "output_tokens", "helper_tokens", "cost_usd")
 	}
 	table := [][]string{head}
+	courses := map[string]study.Course{}
 	var bad []error
 	num := func(s string) float64 {
 		v, err := strconv.ParseFloat(s, 64)
@@ -316,6 +334,9 @@ func collect(args []string) error {
 		if machines {
 			row = append(row, e["machine"])
 		}
+		if memory {
+			row = append(row, t["mean_MiB"], e["own_MiB"], e["own_avg_MiB"], e["rss_avg"], e["rss_own"], e["rss_own_avg"])
+		}
 		if *tokens != "" {
 			u, err := readUsage(filepath.Join(*tokens, e["slot"]+".json"))
 			if err != nil {
@@ -329,9 +350,26 @@ func collect(args []string) error {
 			row = append(row, n(t.CacheRead), n(t.Output), n(t.Helper.input()+t.Helper.Output), strconv.FormatFloat(t.USD, 'f', 4, 64))
 		}
 		table = append(table, row)
+		if *traces != "" {
+			c, err := course(filepath.Join(*traces, e["slot"], "resources.jsonl"))
+			if err != nil {
+				bad = append(bad, fmt.Errorf("%s: %w", id, err))
+				continue
+			}
+			courses[study.Run{Program: p.ID, Model: e["model"], Effort: e["effort"], Language: e["language"], Repeat: e["repeat"]}.ID()] = c
+		}
 	}
 	if err := errors.Join(bad...); err != nil {
 		return err
+	}
+	if *traces != "" {
+		b, err := json.Marshal(courses)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(*dir, "courses.json"), b, 0o644); err != nil {
+			return err
+		}
 	}
 	f, err := os.Create(filepath.Join(*dir, "runs.csv"))
 	if err != nil {

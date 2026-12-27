@@ -30,6 +30,24 @@ type Run struct {
 	Rating, Wall, CPU, Container, App, AppSeconds     float64
 	Lines, TestPct, Input, Peak1, Peak10, Peak60, Avg float64
 	OOM, Helpers                                      int
+	// Memory in MiB over time. Own is without the file cache that can go at once.
+	// Container and App above are the highest, with it.
+	ContainerAvg, ContainerOwn, ContainerOwnAvg float64
+	AppAvg, AppOwn, AppOwnAvg                   float64
+}
+
+// ID names a run in the web page and in courses.json.
+func (r Run) ID() string {
+	return strings.Join([]string{r.Program, r.Model, r.Effort, r.Language, r.Repeat}, "/")
+}
+
+// Course is a run's memory and CPU over time, in steps of so many minutes.
+type Course struct {
+	Step   float64   `json:"step"`
+	Memory []float64 `json:"memory"` // MiB with file cache, average of the step
+	Top    []float64 `json:"top"`    // the highest in it
+	Cores  []float64 `json:"cores"`
+	Waits  [][2]int  `json:"waits"` // steps in which the lead waited, first and last
 }
 
 // Set identifies the runs that differ only in what the study compares.
@@ -92,6 +110,7 @@ type Study struct {
 	Runs         []Run
 	HasAppTime   bool
 	HasCost      bool
+	HasMemory    bool                 // averages, and both with and without file cache
 	Measures     []Measure            // between Groups
 	ByLanguage   map[string][]Measure // per program, when comparing models
 	CompleteSets int
@@ -150,6 +169,15 @@ func (c Config) Pages() int {
 	return n + len(c.Programs)
 }
 
+// Pages has one more when every run's memory is listed.
+func (s *Study) Pages() int {
+	n := s.Config.Pages()
+	if s.HasMemory {
+		n++
+	}
+	return n
+}
+
 // MaxPages is the agreed limit for each kind of study.
 func (c Config) MaxPages() int {
 	if c.ByModel() {
@@ -178,6 +206,9 @@ func (s *Study) Of(g Group, w Where) []Run {
 
 var columns = []string{"program", "model", "effort", "language", "rating", "outcome", "wall_min", "cpu_s", "container_mib",
 	"peak_1s", "peak_10s", "peak_60s", "cores_avg", "app_mib", "lines", "test_pct", "input_tokens", "oom_kills", "helpers"}
+
+// memory are the optional columns behind HasMemory.
+var memory = []string{"container_avg_mib", "container_own_mib", "container_own_avg_mib", "app_avg_mib", "app_own_mib", "app_own_avg_mib"}
 
 // ReadCSV returns rows keyed by header.
 func ReadCSV(path string) ([]map[string]string, error) {
@@ -273,6 +304,17 @@ func Load(dir string) (*Study, error) {
 		return nil, errors.New("runs.csv: comparing models needs the columns cached_tokens, output_tokens, helper_tokens and cost_usd")
 	}
 	var bad []error
+	if _, ok := rows[0][memory[0]]; ok && s.ByModel() {
+		s.HasMemory = true
+		for _, h := range memory {
+			if _, ok := rows[0][h]; !ok {
+				bad = append(bad, fmt.Errorf("runs.csv: has %s, so it needs %s too", memory[0], h))
+			}
+		}
+		if s.Pages() > s.MaxPages() {
+			bad = append(bad, fmt.Errorf("%d pages with the memory of every run, the limit is %d: use one page of details", s.Pages(), s.MaxPages()))
+		}
+	}
 	seen := map[string]bool{}
 	for i, r := range rows {
 		fail := func(msg string, a ...any) {
@@ -303,6 +345,16 @@ func Load(dir string) (*Study, error) {
 			q.Cached, q.Output, q.Helper, q.Cost = n("cached_tokens"), n("output_tokens"), n("helper_tokens"), n("cost_usd")
 			if q.Cached > q.Input || q.Helper > q.Input+q.Output || q.Input == 0 || q.Output == 0 || q.Cost == 0 {
 				fail("token counts do not add up: %.0f in, %.0f cached, %.0f out, %.0f by helpers, $%.2f", q.Input, q.Cached, q.Output, q.Helper, q.Cost)
+			}
+		}
+		if s.HasMemory {
+			q.ContainerAvg, q.ContainerOwn, q.ContainerOwnAvg = n(memory[0]), app(memory[1]), app(memory[2])
+			q.AppAvg, q.AppOwn, q.AppOwnAvg = app(memory[3]), app(memory[4]), app(memory[5])
+			// Allow rounding. The kernel's own peak is exact, readings can only miss it.
+			for _, v := range [][2]float64{{q.ContainerAvg, q.Container}, {q.ContainerOwnAvg, q.ContainerOwn}, {q.ContainerOwn, q.Container}, {q.AppAvg, q.App}, {q.AppOwnAvg, q.AppOwn}, {q.AppOwn, q.App}} {
+				if v[0] > v[1]*1.01+.1 {
+					fail("an average is above the highest, or memory without cache above memory with it: %.1f and %.1f MiB", v[0], v[1])
+				}
 			}
 		}
 		p := s.Program(q.Program)

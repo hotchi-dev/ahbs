@@ -48,6 +48,9 @@ func draw(s *study.Study, path string) error {
 			d.raw(p)
 		}
 	}
+	if s.HasMemory {
+		d.rawMemory()
+	}
 	if err := d.finish(); err != nil {
 		return err
 	}
@@ -249,6 +252,11 @@ func avg(f func(Run) float64, show func(float64) string) func([]Run) string {
 	}
 }
 
+// both shows memory with file cache, and in brackets without what can go at once.
+func both(with, without func(Run) float64, show func(float64) string) func([]Run) string {
+	return func(g []Run) string { return avg(with, show)(g) + " (" + avg(without, show)(g) + ")" }
+}
+
 func top(f func(Run) float64, show func(float64) string) func([]Run) string {
 	return func(g []Run) string { return show(slices.Max(study.Vals(g, f))) }
 }
@@ -261,10 +269,19 @@ func (d *doc) rows(p study.Program) []cell {
 	r = append(r,
 		cell{"Time to finish, min", avg(study.Wall, comma)},
 		cell{"CPU time, s", avg(func(r Run) float64 { return r.CPU }, comma)},
-		cell{"Container peak memory, MiB", avg(study.Container, comma)},
-		cell{"Container peak memory, highest run", top(study.Container, comma)},
-		cell{"Container CPU, busiest 60 s, cores", avg(func(r Run) float64 { return r.Peak60 }, one)},
-		cell{"App peak memory, MiB", avg(study.App, mib)})
+		cell{"Container CPU, busiest 60 s, cores", avg(func(r Run) float64 { return r.Peak60 }, one)})
+	if d.HasMemory {
+		r = append(r,
+			cell{"Container avg, MiB (no cache)", both(study.ContainerAvg, study.ContainerOwnAvg, comma)},
+			cell{"Container max, MiB (no cache)", both(study.Container, study.ContainerOwn, comma)},
+			cell{"App avg, MiB (no cache)", both(study.AppAvg, study.AppOwnAvg, mib)},
+			cell{"App max, MiB (no cache)", both(study.App, study.AppOwn, mib)})
+	} else {
+		r = append(r,
+			cell{"Container peak memory, MiB", avg(study.Container, comma)},
+			cell{"Container peak memory, highest run", top(study.Container, comma)},
+			cell{"App peak memory, MiB", avg(study.App, mib)})
+	}
 	if d.HasAppTime {
 		r = append(r, cell{"App run time, s", avg(appSeconds, sec)})
 	}
@@ -351,7 +368,11 @@ func (d *doc) averages() {
 	for _, m := range d.Models {
 		full = append(full, m.Name)
 	}
-	names := d.wrapLines("Models: "+strings.Join(full, ", ")+".", UW, 9, wReg)
+	about := "Models: " + strings.Join(full, ", ") + "."
+	if d.HasMemory {
+		about += " No cache: without the file cache that the system can drop at once."
+	}
+	names := d.wrapLines(about, UW, 9, wReg)
 	if d.ByModel() {
 		model = nil // the program tables already show it
 	}
@@ -448,7 +469,7 @@ func (d *doc) spread(y, h float64) float64 {
 // noise shows the model chart and, under it, the languages of each program.
 func (d *doc) noise() {
 	y := d.head(d.EffectsTitle(), d.EffectsDeck())
-	y = d.spread(y, 17.5*float64(len(d.Measures))) + 28
+	y = d.spread(y, min(17.5*float64(len(d.Measures)), 190)) + 28
 	y = d.chartTitle(y, "Spread between languages, by program", "The same ratio with the top of its noise band in brackets. Bold: clearly outside the band.")
 	n := float64(len(d.Programs))
 	w := (UW - 128) / n
@@ -567,7 +588,7 @@ func (d *doc) combinations() {
 			done := func(g []Run) int { return len(study.Pick(g, Where{Outcome: study.Finished})) }
 			grids = append(grids, grid{p.Check.Name + " finished", func(g []Run) string { return fmt.Sprintf("%d of %d", done(g), len(g)) }, func(g []Run) float64 { return float64(done(g)) }})
 		}
-		grids = append(grids, grid{"Cost at API rates", avg(study.Cost, usd), least(study.Cost)}, grid{"App peak memory, MiB", avg(study.App, mib), least(study.App)})
+		grids = append(grids, grid{"Cost at API rates", avg(study.Cost, usd), least(study.Cost)}, grid{"App peak memory, MiB", avg(d.AppPeak(), mib), least(d.AppPeak())})
 		if d.HasAppTime {
 			grids = append(grids, grid{"App run time, s", avg(appSeconds, sec), least(appSeconds)})
 		}
@@ -616,7 +637,10 @@ func (d *doc) apps() {
 		}
 		name := p.Name
 		p.Name = name + ": peak memory"
-		y = d.logStrips(y, p, groups, of, 21, what, study.App, mib) - 5
+		if d.HasMemory {
+			p.Name += " without file cache"
+		}
+		y = d.logStrips(y, p, groups, of, 21, what, d.AppPeak(), mib) - 5
 		if d.HasAppTime {
 			p.Name = name + ": run time"
 			y = d.logStrips(y, p, groups, of, 21, "Seconds for the same run, log scale.", appSeconds, sec) - 5
@@ -650,31 +674,51 @@ func (d *doc) perGroup(p string) string {
 	return fmt.Sprintf("%d to %d", lo, hi)
 }
 
-// containerStrips plots every run's peak memory, one row per group.
+// containerStrips plots every run's peak memory, one row per group. With HasMemory
+// the run's average is beside it.
 func (d *doc) containerStrips(y, rh, limit float64) float64 {
 	scope := ""
 	if len(d.Programs) == 2 {
 		scope = "both programs, "
 	}
-	y = d.chartTitle(y, "Max container memory", fmt.Sprintf("Every run's memory.peak in GiB, %s%s runs per %s. White tick: average.", scope, d.perGroup(""), d.Kind()))
-	x0, x1 := 108.0, 486.0
-	sx := func(v float64) float64 { return x0 + (x1-x0)*v/limit }
-	top := y + 8
+	what, title := "Every run's memory.peak in GiB", "Max container memory"
+	type panel struct {
+		x0, x1 float64
+		name   string
+		get    func(Run) float64
+	}
+	panels := []panel{{108, 486, "", study.Container}}
+	if d.HasMemory {
+		what, title = "Every run in GiB", "Container memory"
+		panels = []panel{{92, 282, "Average, without file cache", study.ContainerOwnAvg}, {306, 496, "Highest, with file cache", study.Container}}
+	}
+	y = d.chartTitle(y, title, fmt.Sprintf("%s, %s%s runs per %s. White tick: average.", what, scope, d.perGroup(""), d.Kind()))
 	groups := d.Groups()
 	n := float64(len(groups))
-	for i := range 5 {
-		v := limit * float64(i) / 4
-		d.line(sx(v), top, sx(v), top+rh*n, .6, cRule, 1)
-		s := strconv.FormatFloat(v/1024, 'g', 3, 64)
-		if i == 4 && limit == d.MemoryCapMiB && !d.ByModel() {
-			s += " (cap)"
-		}
-		d.drawTextCenter(sx(v), top-5, s, 9, wReg, cDim)
+	top := y + 8
+	if d.HasMemory {
+		top += 15
 	}
 	for i, g := range groups {
-		cy := top + rh*(float64(i)+.5)
-		d.drawText(ML, cy+3.5, g.Short, 11, wReg, cInk)
-		d.strip(cy, study.Vals(d.Of(g, Where{}), study.Container), sx, g.ID)
+		d.drawText(ML, top+rh*(float64(i)+.5)+3.5, g.Short, 11, wReg, cInk)
+	}
+	for _, p := range panels {
+		sx := func(v float64) float64 { return p.x0 + (p.x1-p.x0)*v/limit }
+		if p.name != "" {
+			d.drawTextCenter((p.x0+p.x1)/2, y+4, p.name, 10, wReg, cSoft)
+		}
+		for i := range 5 {
+			v := limit * float64(i) / 4
+			d.line(sx(v), top, sx(v), top+rh*n, .6, cRule, 1)
+			s := strconv.FormatFloat(v/1024, 'g', 3, 64)
+			if i == 4 && limit == d.MemoryCapMiB && !d.ByModel() {
+				s += " (cap)"
+			}
+			d.drawTextCenter(sx(v), top-5, s, 9, wReg, cDim)
+		}
+		for i, g := range groups {
+			d.strip(top+rh*(float64(i)+.5), study.Vals(d.Of(g, Where{}), p.get), sx, g.ID)
+		}
 	}
 	return top + rh*n
 }
@@ -1204,14 +1248,7 @@ func (d *doc) rawByModel(p study.Program) {
 	for _, m := range d.Models {
 		d.line(ML, y, PW-ML, y, .6, cRule, 1)
 		y += rh - 1
-		g := study.Pick(x, Where{Model: m.ID})
-		slices.SortFunc(g, func(a, b Run) int {
-			if c := slices.Index(p.Languages, a.Language) - slices.Index(p.Languages, b.Language); c != 0 {
-				return c
-			}
-			return strings.Compare(a.Repeat, b.Repeat)
-		})
-		for _, r := range g {
+		for _, r := range inOrder(study.Pick(x, Where{Model: m.ID}), p) {
 			d.mark(m.ID, ML+3, y-3, 2.6)
 			d.drawText(ML+10, y, m.Short+" "+r.Repeat, 9, wReg, cInk)
 			d.drawText(90, y, study.Lang(r.Language), 9, wReg, cSoft)
@@ -1232,6 +1269,93 @@ func (d *doc) rawByModel(p study.Program) {
 		d.drawText(ML, y+11*float64(i), l, 8.5, wReg, cDim)
 	}
 	d.foot(y + 11*float64(len(lines)-1))
+}
+
+// rawMemory lists the memory of every run, one program beside the other.
+func (d *doc) rawMemory() {
+	title := fmt.Sprintf("Raw data: memory of all %d runs", len(d.Runs))
+	d.nextPage(title)
+	d.drawText(ML, 48, title, 15.5, wBold, cInk)
+	gib := func(v float64) string {
+		return dash(v, func(v float64) string { return strconv.FormatFloat(v/1024, 'f', 1, 64) })
+	}
+	small := func(v float64) string { return dash(v, mib) }
+	cols := []struct {
+		h    string
+		x    float64
+		show func(float64) string
+		get  func(Run) float64
+	}{
+		{"avg", 71, gib, study.ContainerAvg}, {"own", 89, gib, study.ContainerOwnAvg}, {"max", 107, gib, study.Container}, {"own", 125, gib, study.ContainerOwn},
+		{"avg", 149, small, study.AppAvg}, {"own", 174, small, study.AppOwnAvg}, {"max", 199, small, study.App}, {"own", 224, small, study.AppOwn},
+	}
+	note := d.wrapLines("Container: GiB, the whole sandbox while its lead worked, one sample a second. App: MiB, the finished program in one short run. "+
+		"avg: average. max: highest. own: the same without file cache that can go at once. For containers that comes from readings about every 5 minutes, so short peaks between them are missing. "+
+		"Bold: highest of the column. –: not measured.", UW, 8.5, wReg)
+	const w = UW/2 + 6
+	most := 0
+	for _, p := range d.Programs {
+		most = max(most, len(d.Pick(Where{Program: p.ID})))
+	}
+	rh := min(15, (bottom-94-13-11*float64(len(note)-1)-6*float64(len(d.Models)))/float64(most))
+	if rh < 9.4 {
+		d.over = append(d.over, fmt.Errorf("the memory of %d runs does not fit on one page", most))
+	}
+	low := 0.0
+	for k, p := range d.Programs {
+		ox, y := ML+w*float64(k), 72.0
+		x := d.Pick(Where{Program: p.ID})
+		d.drawText(ox, y-6, p.Name, 9.5, wBold, cInk)
+		y += 6
+		d.drawTextRight(ox+125, y, "Container, GiB", 8, wReg, cDim)
+		d.drawTextRight(ox+224, y, "App, MiB", 8, wReg, cDim)
+		for _, c := range cols {
+			d.drawTextRight(ox+c.x, y+10, c.h, 8, wReg, cDim)
+		}
+		y += 16
+		for _, m := range d.Models {
+			d.line(ox, y, ox+224, y, .6, cRule, 1)
+			y += rh - 1
+			for _, r := range inOrder(study.Pick(x, Where{Model: m.ID}), p) {
+				d.drawText(ox, y, m.Short+" "+r.Repeat, 8.5, wReg, cInk)
+				d.drawText(ox+37, y, study.ShortLang(r.Language), 8.5, wReg, cSoft)
+				for _, c := range cols {
+					f, k := wReg, cSoft
+					if highest(x, c.get, r) {
+						f, k = wBold, cInk
+					}
+					d.drawTextRight(ox+c.x, y, c.show(c.get(r)), 8.5, f, k)
+				}
+				y += rh
+			}
+			y -= rh - 6
+		}
+		d.line(ox, y, ox+224, y, .6, cRule, 1)
+		low = max(low, y)
+	}
+	low += 13
+	for i, l := range note {
+		d.drawText(ML, low+11*float64(i), l, 8.5, wReg, cDim)
+	}
+	d.foot(low + 11*float64(len(note)-1))
+}
+
+func dash(v float64, show func(float64) string) string {
+	if math.IsNaN(v) {
+		return "–"
+	}
+	return show(v)
+}
+
+// inOrder sorts one model's runs of a program by language and number.
+func inOrder(g []Run, p study.Program) []Run {
+	slices.SortFunc(g, func(a, b Run) int {
+		if c := slices.Index(p.Languages, a.Language) - slices.Index(p.Languages, b.Language); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Repeat, b.Repeat)
+	})
+	return g
 }
 
 // tint colours an outcome word and leaves everything else alone.

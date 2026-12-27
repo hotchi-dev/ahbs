@@ -23,9 +23,11 @@ func main() {
 	must(err)
 	if !*only {
 		must(draw(s, *out))
+		must(web(s, *dir, filepath.Join(*dir, "study.html")))
 		facts(s)
 	}
 	must(check(s, *dir, *out))
+	must(checkWeb(s, *dir, filepath.Join(*dir, "study.html")))
 }
 
 func must(err error) {

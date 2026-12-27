@@ -150,8 +150,9 @@ or `entry`, the language and the seconds it has as arguments. It prints one line
 {"check": "a machine loses power", "ok": false, "saw": "3 of 40 sessions stopped"}
 ```
 
-A line may have `measured`, an object of names and numbers. `app_mib` and `app_s`
-go into the tables. Whatever the checks put into `/judge/home/keep` is saved with the
+A line may have `measured`, an object of names and numbers. `app_mib`, the highest
+memory of the finished app, and `app_s` go into the tables. So do `app_avg_mib` for its
+average, and `app_own_mib` and `app_own_avg_mib` for both without file cache. Whatever the checks put into `/judge/home/keep` is saved with the
 result, for example memory over time, so that it can be read another way later.
 
 A folder `given` next to `run` is for the AI judges. They find it at

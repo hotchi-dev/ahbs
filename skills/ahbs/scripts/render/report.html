@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Study</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0f1216; --card: #151a20; --raise: #1c222a; --ink: #eef1f4; --soft: #b3bcc6; --dim: #8a949f; --rule: #2a3038; --axis: #4a535d;
+  --s0: #338ced; --s1: #e76624; --s2: #00a888; --s3: #d28e05; --bad: #f08a8a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 Lato, system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 40px 24px 80px; }
+h1 { font-size: 32px; line-height: 1.2; margin: 0 0 10px; max-width: 26em; text-wrap: balance; }
+h2 { font-size: 20px; margin: 56px 0 4px; }
+h3 { font-size: 15px; margin: 0 0 10px; }
+p { margin: 0 0 12px; max-width: 72ch; }
+.deck, .what { color: var(--soft); }
+.what { font-size: 14px; margin-bottom: 16px; }
+.dim { color: var(--dim); }
+button, select, input { font: inherit; color: var(--ink); background: var(--raise); border: 1px solid var(--rule); border-radius: 6px; padding: 5px 10px; }
+button { cursor: pointer; }
+button:hover, select:hover { border-color: var(--axis); }
+:focus-visible { outline: 2px solid var(--s0); outline-offset: 2px; }
+.bar { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--rule); margin: 28px -24px 0; padding: 12px 24px; display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; }
+.set { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.set > span { color: var(--dim); font-size: 13px; margin-right: 2px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; font-size: 14px; color: var(--dim); background: none; }
+.chip[aria-pressed=true] { color: var(--ink); background: var(--raise); border-color: var(--axis); }
+.chip svg { opacity: .35; } .chip[aria-pressed=true] svg { opacity: 1; }
+#count { margin-left: auto; color: var(--dim); font-size: 13px; }
+.grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); }
+.card { overflow-x: auto; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 18px; min-width: 0; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 14px; }
+th { font-weight: 400; color: var(--dim); text-align: right; padding: 5px 0 5px 14px; white-space: nowrap; }
+td { text-align: right; padding: 5px 0 5px 14px; border-top: 1px solid var(--rule); white-space: nowrap; color: var(--soft); }
+th:first-child, td:first-child, .left { text-align: left; }
+th:first-child, td:first-child { padding-left: 0; }
+td.best, td b { color: var(--ink); font-weight: 700; }
+tr.part td { border-top: 0; color: var(--dim); font-size: 12px; padding-top: 14px; }
+th button { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; }
+th button:hover, th[aria-sort] button { color: var(--ink); }
+#runs tbody tr { cursor: pointer; }
+#runs tbody tr:hover td { background: var(--raise); }
+#runs td:first-child button { background: none; border: 0; padding: 0; display: inline-flex; gap: 7px; align-items: center; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; margin: 0 0 16px; align-items: center; }
+select { min-width: 0; max-width: 100%; }
+.controls label { max-width: 100%; color: var(--dim); font-size: 13px; display: inline-flex; gap: 7px; align-items: center; }
+svg { display: block; } svg.wide { width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--dim); font-size: 12px; font-family: inherit; font-variant-numeric: tabular-nums; }
+svg text.name { fill: var(--ink); font-size: 13px; }
+.mark { cursor: pointer; } .mark:hover .shape, .mark:focus .shape { stroke: var(--ink); stroke-width: 2; } .mark:focus { outline: none; }
+.shape { stroke: var(--card); stroke-width: 1.5; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--soft); margin-top: 10px; }
+.legend span { display: inline-flex; gap: 6px; align-items: center; }
+#tip { position: fixed; z-index: 20; pointer-events: none; background: #262e38; border: 1px solid var(--axis); border-radius: 8px; padding: 8px 12px; font-size: 13px; max-width: 300px; box-shadow: 0 6px 20px #0008; }
+#tip[hidden] { display: none; } #tip div { color: var(--soft); } #tip strong { font-size: 15px; }
+dialog { background: var(--card); color: var(--ink); border: 1px solid var(--axis); border-radius: 12px; padding: 22px 24px; width: min(920px, calc(100% - 32px)); max-height: calc(100% - 32px); }
+dialog::backdrop { background: #000a; }
+dialog header { display: flex; justify-content: space-between; gap: 16px; align-items: start; margin-bottom: 14px; }
+dialog h2 { margin: 0; }
+dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px 20px; margin: 0 0 20px; }
+dt { color: var(--dim); font-size: 13px; } dd { margin: 0; font-variant-numeric: tabular-nums; }
+.failed { color: var(--bad); } .finished { color: var(--ink); }
+.empty { color: var(--dim); padding: 24px 0; }
+details { margin-top: 12px; } summary { cursor: pointer; color: var(--soft); }
+#notes li { margin-bottom: 6px; max-width: 78ch; color: var(--soft); }
+@media (max-width: 600px) { main { padding: 24px 16px 60px; } .bar { position: static; margin-inline: -16px; padding-inline: 16px; } h1 { font-size: 26px; } svg.wide { min-width: 460px; } }
+@media print { .bar, .controls { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="headline"></h1>
+  <p class="deck" id="deck"></p>
+  <div class="bar" id="bar" role="group" aria-label="Filters for the whole page"></div>
+
+  <h2>Side by side</h2>
+  <p class="what" id="tableWhat"></p>
+  <div class="controls"><label>Show <select id="stat"></select></label></div>
+  <div class="grid" id="table"></div>
+
+  <h2>One measure, every run</h2>
+  <p class="what">Each mark is a run. The white tick is the average. Select a mark to open the run.</p>
+  <div class="controls"><label>Measure <select id="measure"></select></label></div>
+  <div class="grid" id="strips"></div>
+
+  <h2>Two measures against each other</h2>
+  <p class="what">Look for runs that are good on both. An axis is logarithmic when its values lie far apart.</p>
+  <div class="controls"><label>Across <select id="x"></select></label><label>Up <select id="y"></select></label></div>
+  <div class="grid" id="scatter"></div>
+  <div class="legend" id="legend"></div>
+
+  <h2>Difference or noise?</h2>
+  <p class="what" id="noiseWhat"></p>
+  <div class="grid" id="noise"></div>
+
+  <h2>Every run</h2>
+  <p class="what">Select a heading to sort, or a run to see all its numbers and how its memory and CPU went over time.</p>
+  <div class="controls"><button id="csv">Save as CSV</button><button id="json">Save all data as JSON</button></div>
+  <div class="card scroll"><table id="runs"></table></div>
+
+  <h2>Study details</h2>
+  <div id="notes"></div>
+</main>
+<div id="tip" role="status" hidden></div>
+<dialog id="run" aria-labelledby="runTitle"></dialog>
+
+<script type="application/json" id="data">/*DATA*/null</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+
+// ---- small helpers. Text from the data only ever goes in as text. ----
+function el(tag, attrs = {}, ...kids) {
+  const svg = ["svg", "g", "line", "path", "circle", "rect", "text", "polyline"].includes(tag);
+  const e = svg ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k);
+  return e;
+}
+const fill = (id, ...kids) => $(id).replaceChildren(...kids.flat());
+const mean = v => v.reduce((a, b) => a + b, 0) / v.length;
+const median = v => { const s = [...v].sort((a, b) => a - b), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+
+// ---- what there is to show ----
+const n0 = v => Math.round(v).toLocaleString("en-US");
+const n1 = v => v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const mem = v => v >= 1024 ? n1(v / 1024) + " GiB" : (v < 100 ? n1(v) : n0(v)) + " MiB";
+const time = v => v >= 60 ? Math.floor(Math.round(v) / 60) + " h " + String(Math.round(v) % 60).padStart(2, "0") + " min" : n0(v) + " min";
+const sec = v => v < 10 ? v.toFixed(2) + " s" : v < 120 ? n1(v) + " s" : time(v / 60);
+const big = v => v >= 1e6 ? n1(v / 1e6) + " M" : n0(v / 1e3) + " k";
+const usd = v => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pct = v => n1(v) + "%";
+const M = [
+  ["Result"],
+  ["rating", "Rating, 0 to 100", n1, 1],
+  ["Time and computing power"],
+  ["wall_min", "Time to finish", time, -1], ["cpu_s", "CPU time", v => time(v / 60), 0], ["cores_avg", "CPU, average cores", n1, 0], ["peak_60s", "CPU, busiest minute, cores", n1, 0],
+  ["Memory of the container"],
+  ["container_own_avg_mib", "Average, without file cache", mem, -1], ["container_avg_mib", "Average, with file cache", mem, -1],
+  ["container_own_mib", "Highest, without file cache", mem, -1], ["container_mib", "Highest, with file cache", mem, -1],
+  ["Memory and speed of the finished app"],
+  ["app_own_avg_mib", "Average, without file cache", mem, -1], ["app_avg_mib", "Average, with file cache", mem, -1],
+  ["app_own_mib", "Highest, without file cache", mem, -1], ["app_mib", "Highest, with file cache", mem, -1], ["app_s", "Run time", sec, -1],
+  ["Code"],
+  ["lines", "Lines added", n0, 0], ["test_pct", "Tests, share of the code", pct, 0],
+  ["Tokens and cost"],
+  ["cost_usd", "Cost at API rates", usd, -1], ["input_tokens", "Input tokens", big, 0], ["output_tokens", "Output tokens", big, 0], ["helpers", "Helpers", n1, 0],
+];
+const measures = []; // {key, label, full, show, better, part}
+{
+  let part = "";
+  for (const [key, label, show, better] of M) {
+    if (!show) { part = key; continue; }
+    if (!D.runs.some(r => r[key] != null)) continue;
+    const where = part.startsWith("Memory of") ? "Container memory: " : part.startsWith("Memory and") ? (key === "app_s" ? "App: " : "App memory: ") : "";
+    measures.push({ key, label, show, better, part, full: where ? where + label.charAt(0).toLowerCase() + label.slice(1) : label });
+  }
+}
+const by = key => measures.find(m => m.key === key);
+const stats = { mean: ["Average", mean], median: ["Median", median], max: ["Highest run", v => Math.max(...v)], min: ["Lowest run", v => Math.min(...v)] };
+const model = id => D.models.find(m => m.id === id);
+const lang = id => D.languages[id];
+const names = { model: id => model(id).short, language: lang };
+const allLangs = Object.keys(D.languages);
+const looks = { model: Object.fromEntries(D.models.map((m, i) => [m.id, i % 4])), language: {} };
+{ // the colours of languages are the PDF's
+  const fixed = { go: 0, rust: 1, python: 2, typescript: 3 };
+  const free = [0, 1, 2, 3].filter(i => !allLangs.some(l => fixed[l] === i));
+  for (const l of allLangs) looks.language[l] = fixed[l] ?? free.shift() ?? 0;
+}
+
+// ---- state, kept in the address so that a view can be shared ----
+const start = {
+  by: D.compare, programs: D.programs.map(p => p.id), models: D.models.map(m => m.id), languages: allLangs, stat: "mean", measure: (by("rating") || measures[0]).key,
+  x: (by("cost_usd") || by("wall_min")).key, y: (by("rating") || by("container_own_avg_mib") || by("container_mib")).key, sort: by("rating") ? "rating" : "model", down: !!by("rating"),
+};
+const S = { ...start };
+try {
+  const h = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+  for (const k in start) if (typeof h[k] === typeof start[k]) S[k] = h[k];
+  const known = { programs: start.programs, models: start.models, languages: allLangs };
+  for (const k in known) { S[k] = known[k].filter(v => S[k].includes(v)); if (!S[k].length) S[k] = known[k]; }
+  for (const k of ["measure", "x", "y"]) if (!by(S[k])) S[k] = start[k];
+  if (!stats[S.stat]) S.stat = "mean";
+  if (!names[S.by]) S.by = D.compare;
+} catch { /* no view in the address */ }
+const picked = (more = () => true) => D.runs.filter(r => S.programs.includes(r.program) && S.models.includes(r.model) && S.languages.includes(r.language) && more(r));
+const shownPrograms = () => D.programs.filter(p => S.programs.includes(p.id));
+const groupsOf = p => S.by === "model" ? S.models : p.languages.filter(l => S.languages.includes(l));
+const vals = (runs, key) => runs.map(r => r[key]).filter(v => v != null);
+
+// ---- marks: every group has a colour and a shape ----
+const SHAPES = [
+  r => `M${-r},0a${r},${r} 0 1,0 ${2 * r},0a${r},${r} 0 1,0 ${-2 * r},0`,
+  r => `M${-r * .9},${-r * .9}h${r * 1.8}v${r * 1.8}h${-r * 1.8}z`,
+  r => `M0,${-r * 1.2}L${r * 1.15},${r * .85}L${-r * 1.15},${r * .85}z`,
+  r => `M0,${-r * 1.25}L${r * 1.25},0L0,${r * 1.25}L${-r * 1.25},0z`,
+];
+const shape = (kind, id, r = 5) => { const i = looks[kind][id]; return el("path", { class: "shape", d: SHAPES[i](r), fill: `var(--s${i})` }); };
+const key = (kind, id) => el("svg", { width: 14, height: 14, viewBox: "-7 -7 14 14", "aria-hidden": "true" }, shape(kind, id));
+const runName = r => `${model(r.model).short} ${r.repeat}`.trim();
+const runWhere = r => `${D.programs.find(p => p.id === r.program).name}, ${lang(r.language)}`;
+
+const tip = $("tip");
+function showTip(e, strong, ...lines) {
+  tip.replaceChildren(el("strong", {}, strong), ...lines.map(l => el("div", {}, l)));
+  tip.hidden = false;
+  const b = e.type === "focus" ? e.target.getBoundingClientRect() : null;
+  const x = b ? b.right : e.clientX, y = b ? b.top : e.clientY;
+  tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - tip.offsetWidth - 8)) + "px";
+  tip.style.top = Math.max(8, Math.min(y + 14, innerHeight - tip.offsetHeight - 8)) + "px";
+}
+const hideTip = () => { tip.hidden = true; };
+addEventListener("scroll", hideTip, { passive: true });
+
+function mark(r, x, y, kind, strong, ...lines) {
+  const say = e => showTip(e, strong, `${runName(r)}, ${runWhere(r)}`, ...lines);
+  return el("g", { class: "mark", transform: `translate(${x.toFixed(1)},${y.toFixed(1)})`, tabindex: 0, role: "button", "aria-label": [strong, runName(r), runWhere(r), ...lines].join(", "),
+    onpointermove: say, onfocus: say, onpointerleave: hideTip, onblur: hideTip, onclick: () => openRun(r), onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRun(r); } } },
+    el("circle", { r: 12, fill: "transparent" }), shape(kind, r[kind]));
+}
+
+// ---- scales ----
+function scale(v, a, b, zero, plain) {
+  let lo = Math.min(...v), hi = Math.max(...v);
+  const log = !plain && lo > 0 && hi / lo > 12;
+  if (log) {
+    const ticks = [];
+    for (let e = Math.floor(Math.log10(lo)); e <= Math.ceil(Math.log10(hi)); e++) for (const m of [1, 2, 5]) ticks.push(m * 10 ** e);
+    lo = Math.max(...ticks.filter(t => t <= lo)); hi = Math.min(...ticks.filter(t => t >= hi));
+    let t = ticks.filter(t => t >= lo && t <= hi);
+    if (t.length > 7) t = t.filter(x => /^1/.test(x.toExponential()));
+    return { at: x => a + (b - a) * Math.log(x / lo) / Math.log(hi / lo), ticks: t, log };
+  }
+  if (zero) lo = Math.min(0, lo);
+  const raw = (hi - lo || Math.abs(hi) || 1) / 4, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].find(m => m * p >= raw) * p;
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step - 1e-9) * step;
+  if (hi === lo) hi = lo + step;
+  const ticks = []; for (let t = lo; t <= hi + step / 1e6; t += step) ticks.push(t);
+  return { at: x => a + (b - a) * (x - lo) / (hi - lo), ticks, log };
+}
+// Memory gets round GiB on its axis, everything else round numbers of its own.
+function axis(m, v, a, b, zero, plain) {
+  const most = Math.max(...v), u = m.show === mem && most >= 1024 ? 1024 : m.show === time && most >= 120 ? 60 : m.key === "cpu_s" ? 3600 : m.show === big ? 1e3 : 1;
+  const s = scale(v.map(x => x / u), a, b, zero, plain);
+  return { at: x => s.at(x / u), ticks: s.ticks.map(t => t * u), log: s.log };
+}
+const short = (m, t) => m.show === usd ? "$" + t.toLocaleString("en-US") : m.show === mem ? (t >= 1024 ? +(t / 1024).toFixed(2) + " GiB" : +t.toFixed(1) + " MiB") : m.show === time ? (t >= 60 ? +(t / 60).toFixed(1) + " h" : t + " min") :
+  m.show === big ? (t >= 1e6 ? +(t / 1e6).toFixed(1) + " M" : +(t / 1e3).toFixed(1) + " k") : m.key === "app_s" ? +t.toPrecision(3) + " s" : m.key === "cpu_s" ? +(t / 3600).toFixed(1) + " h" : m.key === "test_pct" ? t + "%" : t.toLocaleString("en-US");
+
+// ---- the parts of the page ----
+function drawBar() {
+  const chips = (label, all, chosen, name, icon) => el("div", { class: "set" }, el("span", {}, label), all.map(id => el("button", {
+    class: "chip", "aria-pressed": S[chosen].includes(id), onclick: () => {
+      const was = S[chosen]; // the last one stays, so there is always something to see
+      S[chosen] = was.length === all.length && all.length > 1 ? [id] : was.includes(id) ? (was.length > 1 ? was.filter(v => v !== id) : all) : all.filter(v => v === id || was.includes(v));
+      draw();
+    } }, icon && key(icon, id), name(id))));
+  fill("bar",
+    el("div", { class: "set" }, el("span", {}, "Compare"), ["model", "language"].map(k => el("button", { class: "chip", "aria-pressed": S.by === k, onclick: () => { S.by = k; draw(); } }, k === "model" ? "Models" : "Languages"))),
+    D.programs.length > 1 ? chips("Program", D.programs.map(p => p.id), "programs", id => D.programs.find(p => p.id === id).name) : null,
+    chips("Models", D.models.map(m => m.id), "models", names.model, "model"),
+    chips("Languages", allLangs, "languages", lang, "language"),
+    el("span", { id: "count" }, `${picked().length} of ${D.runs.length} runs`));
+}
+
+const card = (title, ...kids) => el("div", { class: "card" }, el("h3", {}, title), ...kids);
+const nothing = () => el("div", { class: "empty" }, "No run was measured here with these filters.");
+
+function drawTable() {
+  $("tableWhat").textContent = `${stats[S.stat][0]} of the runs in each column. Bold is the best where more or less is clearly better.`;
+  fill("table", shownPrograms().map(p => {
+    const g = groupsOf(p), of = g.map(id => picked(r => r.program === p.id && r[S.by] === id));
+    const head = el("tr", {}, el("th", {}, ""), g.map(id => el("th", {}, names[S.by](id))));
+    const body = [el("tr", {}, el("td", {}, "Runs"), of.map(r => el("td", {}, r.length)))];
+    let part = "";
+    for (const m of measures) {
+      const v = of.map(r => vals(r, m.key)), f = stats[S.stat][1], show = v.map(x => x.length ? f(x) : null), have = show.filter(x => x != null);
+      if (!have.length) continue;
+      if (m.part !== part) body.push(el("tr", { class: "part" }, el("td", { colspan: g.length + 1 }, part = m.part)));
+      const best = !m.better || have.length < 2 ? null : m.better > 0 ? Math.max(...have) : Math.min(...have);
+      body.push(el("tr", {}, el("td", {}, m.label), show.map(x => el("td", { class: x != null && x === best ? "best" : null }, x == null ? "–" : m.show(x)))));
+      if (m.key === "rating" && p.check) {
+        body.push(el("tr", {}, el("td", {}, `${p.check}: finished`), of.map(r => el("td", {}, `${r.filter(q => q.outcome === "finished").length} of ${r.length}`))));
+      }
+    }
+    return card(p.name, el("div", { class: "scroll" }, el("table", {}, el("thead", {}, head), el("tbody", {}, body))));
+  }));
+}
+
+function drawStrips() {
+  const m = by(S.measure);
+  fill("strips", shownPrograms().map(p => {
+    const g = groupsOf(p), runs = picked(r => r.program === p.id && r[m.key] != null);
+    if (!runs.length) return card(p.name, nothing());
+    const W = 520, rh = 46, L = 88, R = W - 78, T = 24, H = T + rh * g.length + 6;
+    const ax = axis(m, vals(runs, m.key), L, R, m.key !== "rating");
+    const s = el("svg", { class: "wide", viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": `${m.full}, ${p.name}` });
+    for (const t of ax.ticks) s.append(el("line", { x1: ax.at(t), x2: ax.at(t), y1: T, y2: H - 6, stroke: "var(--rule)" }), el("text", { x: ax.at(t), y: 14, "text-anchor": "middle" }, short(m, t)));
+    s.append(el("text", { x: W, y: 14, "text-anchor": "end" }, "Average"));
+    g.forEach((id, i) => {
+      const cy = T + rh * (i + .5), mine = runs.filter(r => r[S.by] === id).sort((a, b) => a[m.key] - b[m.key]), placed = [];
+      s.append(el("text", { class: "name", x: 0, y: cy + 4 }, names[S.by](id)));
+      if (!mine.length) { s.append(el("text", { x: W, y: cy + 4, "text-anchor": "end" }, "–")); return; }
+      const a = mean(vals(mine, m.key));
+      const marks = mine.map(r => { // marks that would cover each other move up or down
+        const x = ax.at(r[m.key]);
+        const dy = [0, -9, 9, -17, 17].find(d => !placed.some(q => Math.hypot(q[0] - x, q[1] - d) < 9.5)) ?? 0;
+        placed.push([x, dy]);
+        return mark(r, x, cy + dy, S.by, m.show(r[m.key]), r.outcome && `${p.check}: ${r.outcome}`);
+      });
+      s.append(el("rect", { x: ax.at(a) - 1.5, y: cy - 19, width: 3, height: 38, fill: "var(--ink)", stroke: "var(--card)" }), ...marks,
+        el("text", { class: "name", x: W, y: cy + 4, "text-anchor": "end" }, m.show(a)));
+    });
+    return card(p.name, s, matrix(p, m));
+  }));
+}
+
+// matrix has the averages of the same measure for each model in each language.
+function matrix(p, m) {
+  const ls = p.languages.filter(l => S.languages.includes(l));
+  const cell = S.models.map(id => ls.map(l => vals(picked(r => r.program === p.id && r.model === id && r.language === l), m.key)).map(v => v.length ? mean(v) : null));
+  const all = cell.flat().filter(v => v != null), best = m.better && all.length > 1 ? (m.better > 0 ? Math.max(...all) : Math.min(...all)) : null;
+  return el("div", { class: "scroll", style: "margin-top:14px" }, el("table", {},
+    el("thead", {}, el("tr", {}, el("th", {}, "Average"), ls.map(l => el("th", {}, lang(l))))),
+    el("tbody", {}, S.models.map((id, i) => el("tr", {}, el("td", {}, names.model(id)), cell[i].map(v => el("td", { class: v != null && v === best ? "best" : null }, v == null ? "–" : m.show(v))))))));
+}
+
+function drawScatter() {
+  const mx = by(S.x), my = by(S.y);
+  fill("scatter", shownPrograms().map(p => {
+    const runs = picked(r => r.program === p.id && r[mx.key] != null && r[my.key] != null);
+    if (!runs.length) return card(p.name, nothing());
+    const W = 520, H = 340, L = 62, R = W - 12, T = 26, B = H - 44;
+    const ax = axis(mx, vals(runs, mx.key), L, R), ay = axis(my, vals(runs, my.key), B, T);
+    const s = el("svg", { class: "wide", viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": `${my.full} against ${mx.full}, ${p.name}` });
+    for (const t of ay.ticks) s.append(el("line", { x1: L, x2: R, y1: ay.at(t), y2: ay.at(t), stroke: "var(--rule)" }), el("text", { x: L - 8, y: ay.at(t) + 4, "text-anchor": "end" }, short(my, t)));
+    for (const t of ax.ticks) s.append(el("line", { x1: ax.at(t), x2: ax.at(t), y1: T, y2: B, stroke: "var(--rule)" }), el("text", { x: ax.at(t), y: B + 17, "text-anchor": "middle" }, short(mx, t)));
+    s.append(el("text", { x: 0, y: 12 }, my.full), el("text", { x: R, y: H - 6, "text-anchor": "end" }, mx.full));
+    for (const r of runs) s.append(mark(r, ax.at(r[mx.key]), ay.at(r[my.key]), S.by, `${my.full}: ${my.show(r[my.key])}`, `${mx.full}: ${mx.show(r[mx.key])}`));
+    return card(p.name, s);
+  }));
+  const ids = S.by === "model" ? S.models : S.languages;
+  fill("legend", ids.map(id => el("span", {}, key(S.by, id), names[S.by](id))));
+}
+
+function drawNoise() {
+  const perLang = S.by === "language" && D.noise_by_language;
+  $("noiseWhat").textContent = `The highest ${S.by}'s average divided by the lowest. If the ${S.by}s made no difference, chance alone would give up to the grey bar in 95 of 100 cases, so only a mark beyond it means something. This uses all runs, whatever the filters say.`;
+  const sets = perLang ? D.programs.map(p => [p.name, D.noise_by_language[p.id]]) : (D.compare === S.by ? [["All programs", D.noise]] : []).filter(([, l]) => l && l.length);
+  if (!sets.length) { fill("noise", el("div", { class: "empty" }, D.noise && D.noise.length ? `This study only tested its ${D.compare}s for this.` : "This needs more finished runs.")); return; }
+  const most = Math.max(2, ...sets.flatMap(([, l]) => l.flatMap(m => [m.ratio, m.band])));
+  fill("noise", sets.map(([title, list]) => {
+    const W = 560, rh = 25, L = 160, R = W - 170, T = 22, H = T + rh * list.length + 4, at = v => L + (R - L) * Math.log(v) / Math.log(most * 1.05);
+    const s = el("svg", { class: "wide", viewBox: `0 0 ${W} ${H}`, role: "group", "aria-label": `Spread by measure, ${title}` });
+    for (const t of [1, 1.5, 2, 3, 5, 10, 20, 50, 100].filter(t => t <= most * 1.05 && (most < 6 || t !== 1.5))) s.append(el("line", { x1: at(t), x2: at(t), y1: T - 2, y2: H, stroke: "var(--rule)" }), el("text", { x: at(t), y: 13, "text-anchor": "middle" }, t + "×"));
+    list.forEach((m, i) => {
+      const cy = T + rh * (i + .5), say = e => showTip(e, m.ratio.toFixed(2) + "×", m.name, `Chance alone: up to ${m.band.toFixed(2)}×`, `${m.low} lowest, ${m.high} highest`);
+      s.append(el("g", { tabindex: 0, role: "img", "aria-label": `${m.name}: ${m.ratio.toFixed(2)} times, noise up to ${m.band.toFixed(2)}`, onpointermove: say, onfocus: say, onpointerleave: hideTip, onblur: hideTip },
+        el("rect", { x: 0, y: cy - rh / 2, width: W, height: rh, fill: "transparent" }),
+        el("text", { class: m.clear ? "name" : null, x: 0, y: cy + 4 }, m.name),
+        el("rect", { x: L, y: cy - 7, width: Math.max(1, at(m.band) - L), height: 14, fill: "#343d47" }),
+        el("circle", { cx: at(m.ratio), cy, r: 5, fill: m.clear ? "var(--ink)" : "var(--dim)", stroke: "var(--card)", "stroke-width": 1.5 }),
+        el("text", { class: m.clear ? "name" : null, x: R + 14, y: cy + 4 }, `${m.ratio.toFixed(2)}×  ${m.low} to ${m.high}`)));
+    });
+    return card(title, s);
+  }));
+}
+
+const columns = [
+  ["model", "Run", r => runName(r)], ["program", "Program", r => D.programs.find(p => p.id === r.program).name], ["language", "Language", r => lang(r.language)],
+  ["rating"], ["outcome", "Check", r => r.outcome], ["wall_min"], ["container_own_avg_mib", "Avg memory"], ["container_mib", "Max memory"], ["app_own_avg_mib", "App avg"], ["app_mib", "App max"], ["app_s", "App time"], ["lines", "Lines"], ["cost_usd", "Cost"],
+].filter(([k, , f]) => f ? k !== "outcome" || D.runs.some(r => r.outcome) : by(k)).map(([k, h, f]) => ({ k, head: h || { rating: "Rating", wall_min: "Time" }[k] || by(k).label, text: !!f, get: f || (r => r[k]), show: f || (r => r[k] == null ? "–" : by(k).show(r[k])) }));
+
+function drawRuns() {
+  const c = columns.find(c => c.k === S.sort) || columns[0], dir = S.down ? -1 : 1;
+  const runs = picked().sort((a, b) => {
+    const x = c.get(a), y = c.get(b);
+    if (x == null || y == null) return (x == null) - (y == null); // what is missing goes last
+    return dir * (c.text ? String(x).localeCompare(String(y)) : x - y) || a.id.localeCompare(b.id);
+  });
+  fill("runs",
+    el("thead", {}, el("tr", {}, columns.map(q => el("th", { class: q.text ? "left" : null, "aria-sort": q === c ? (S.down ? "descending" : "ascending") : null },
+      el("button", { onclick: () => { S.down = q === c ? !S.down : !q.text; S.sort = q.k; draw(); } }, q.head + (q === c ? (S.down ? " ↓" : " ↑") : "")))))),
+    el("tbody", {}, runs.map(r => el("tr", { onclick: () => openRun(r) }, columns.map((q, i) => i ? el("td", { class: [q.text ? "left" : "", q.k === "outcome" ? r.outcome : ""].join(" ").trim() || null }, q.show(r))
+      : el("td", {}, el("button", {}, key("model", r.model), q.show(r))))))));
+}
+
+// ---- one run ----
+function course(c, title, v, show) {
+  const W = 860, H = 190, L = 62, R = W - 8, T = 28, B = H - 26, n = v.length, end = n * c.step;
+  const m = { key: "", show: show === mem ? mem : n1 }, ay = axis(m, v, B, T, true, true), x = i => L + (R - L) * (i + .5) / n;
+  const s = el("svg", { class: "wide", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${title} over ${time(end)}, average ${show(mean(v))}, highest ${show(Math.max(...v))}` });
+  for (const [a, b] of c.waits || []) s.append(el("rect", { x: x(a) - (R - L) / n / 2, y: T, width: (R - L) * (b - a + 1) / n, height: B - T, fill: "#ffffff0d" }));
+  for (const t of ay.ticks) s.append(el("line", { x1: L, x2: R, y1: ay.at(t), y2: ay.at(t), stroke: "var(--rule)" }), el("text", { x: L - 8, y: ay.at(t) + 4, "text-anchor": "end" }, short(m, t)));
+  const every = [30, 60, 120, 240].find(q => end / q <= 9) || 480;
+  for (let t = 0; t <= end; t += every) s.append(el("text", { x: L + (R - L) * t / end, y: H - 8, "text-anchor": t ? "middle" : "start" }, t ? time(t).replace(" 00 min", "") : "start"));
+  s.append(el("text", { class: "name", x: 0, y: 13 }, title));
+  s.append(el("polyline", { points: v.map((y, i) => `${x(i).toFixed(1)},${ay.at(y).toFixed(1)}`).join(" "), fill: "none", stroke: "var(--s0)", "stroke-width": 2, "stroke-linejoin": "round" }));
+  const hair = el("line", { y1: T, y2: B, stroke: "var(--dim)", visibility: "hidden" }), dot = el("circle", { r: 4, fill: "var(--s0)", stroke: "var(--card)", "stroke-width": 2, visibility: "hidden" });
+  s.append(hair, dot, el("rect", { x: L, y: T, width: R - L, height: B - T, fill: "transparent",
+    onpointermove: e => {
+      const b = s.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.floor(((e.clientX - b.left) * W / b.width - L) / (R - L) * n)));
+      for (const q of [hair, dot]) q.setAttribute("visibility", "visible");
+      hair.setAttribute("x1", x(i)); hair.setAttribute("x2", x(i)); dot.setAttribute("cx", x(i)); dot.setAttribute("cy", ay.at(v[i]));
+      showTip(e, show(v[i]), `after ${time(i * c.step)}`, (c.waits || []).some(([a, z]) => i >= a && i <= z) ? "the lead waited" : null);
+    }, onpointerleave: () => { hideTip(); for (const q of [hair, dot]) q.setAttribute("visibility", "hidden"); } }));
+  return s;
+}
+
+function openRun(r) {
+  hideTip();
+  const d = $("run"), c = D.courses?.[r.id], p = D.programs.find(p => p.id === r.program);
+  d.replaceChildren(
+    el("header", {}, el("div", {}, el("h2", { id: "runTitle" }, `${model(r.model).name}, run ${r.repeat || 1}`), el("div", { class: "dim" }, `${runWhere(r)}${r.effort ? ", " + r.effort + " effort" : ""}`)), el("button", { onclick: () => d.close(), autofocus: "" }, "Close")),
+    el("dl", {}, p.check && r.outcome ? el("div", {}, el("dt", {}, p.check), el("dd", { class: r.outcome }, r.outcome)) : null,
+      measures.filter(m => r[m.key] != null).map(m => el("div", {}, el("dt", {}, m.full), el("dd", {}, (m.key === "helpers" ? n0 : m.show)(r[m.key])))),
+      r.oom_kills ? el("div", {}, el("dt", {}, "Processes killed for memory"), el("dd", {}, n0(r.oom_kills))) : null),
+    c ? el("div", {}, course(c, "Memory, with file cache", c.memory, mem), course(c, "CPU, cores", c.cores, n1), el("p", { class: "what" }, "Over the whole session. In the lighter parts the lead waited, for example for the judges of its draft."))
+      : el("p", { class: "what" }, "This study has no record of memory and CPU over time."));
+  if (!d.open) d.showModal();
+  d.scrollTop = 0;
+}
+$("run").addEventListener("click", e => { if (e.target === $("run")) $("run").close(); });
+
+// ---- taking the data out ----
+function save(name, type, text) {
+  const a = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$("json").onclick = () => save("study.json", "application/json", JSON.stringify(D, null, 1));
+$("csv").onclick = () => {
+  const keys = ["program", "model", "effort", "language", "repeat", "outcome", ...Object.keys(D.runs[0]).filter(k => typeof D.runs[0][k] !== "string")];
+  const cell = v => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
+  save("runs.csv", "text/csv", [keys, ...picked().map(r => keys.map(k => r[k]))].map(l => l.map(cell).join(",")).join("\n") + "\n");
+};
+
+// ---- once ----
+document.title = D.title;
+$("headline").textContent = D.headline;
+$("deck").textContent = D.deck;
+const options = (id, list, k) => { fill(id, list); $(id).onchange = e => { S[k] = e.target.value; draw(); }; };
+options("stat", Object.entries(stats).map(([k, [n]]) => el("option", { value: k }, n)), "stat");
+for (const id of ["measure", "x", "y"]) {
+  const parts = [...new Set(measures.map(m => m.part))];
+  options(id, parts.map(p => el("optgroup", { label: p }, measures.filter(m => m.part === p).map(m => el("option", { value: m.key }, m.full)))), id);
+}
+fill("notes", (D.details || []).map(s => el("section", {}, el("h3", { style: "margin-top:18px" }, s.title), el("ul", {}, (s.points || []).map(t => el("li", {}, t))))));
+
+function draw() {
+  const at = document.activeElement?.closest?.("#bar, #runs thead") ? [...document.querySelectorAll("#bar button, #runs thead button")].indexOf(document.activeElement) : -1;
+  hideTip();
+  drawBar(); drawTable(); drawStrips(); drawScatter(); drawNoise(); drawRuns();
+  for (const id of ["stat", "measure", "x", "y"]) $(id).value = S[id];
+  if (at >= 0) document.querySelectorAll("#bar button, #runs thead button")[at]?.focus(); // drawing again must not lose the place
+  const view = Object.fromEntries(Object.entries(S).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(start[k])));
+  try { history.replaceState(null, "", Object.keys(view).length ? "#" + encodeURIComponent(JSON.stringify(view)) : location.pathname + location.search); } catch { /* not allowed for some files */ }
+}
+draw();
+</script>
+</body>
+</html>

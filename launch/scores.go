@@ -1,12 +1,15 @@
 package main
 
 import (
+	"archive/tar"
 	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -102,7 +105,7 @@ func (l *launcher) scores(context.Context) error {
 // finished entry. They are empty when it did not get that far. A session that
 // lacks something is left out and named in bad.
 func (l *launcher) entries() (rows [][]string, bad []error, err error) {
-	rows = [][]string{{"project", "model", "effort", "language", "repeat", "machine", "slot", "wall_s", "cpu_s", "peak_MiB", "rss", "app_s", "CodeAdded", "test_share", "observed_input", "oom_kills", "workers"}}
+	rows = [][]string{{"project", "model", "effort", "language", "repeat", "machine", "slot", "wall_s", "cpu_s", "peak_MiB", "rss", "app_s", "CodeAdded", "test_share", "observed_input", "oom_kills", "workers", "own_MiB", "own_avg_MiB", "rss_avg", "rss_own", "rss_own_avg"}}
 	if err := os.MkdirAll(filepath.Join(l.results, "usage"), 0o755); err != nil {
 		return nil, nil, err
 	}
@@ -154,6 +157,17 @@ func (l *launcher) entries() (rows [][]string, bad []error, err error) {
 			bad = append(bad, fmt.Errorf("%s: %w", s.ID, err))
 			continue
 		}
+		own, ownAvg := "", ""
+		if v, err := held(filepath.Join(dir, "clock.tar.gz")); err != nil {
+			bad = append(bad, fmt.Errorf("%s: %w", s.ID, err))
+			continue
+		} else if len(v) > 0 {
+			sum := 0.0
+			for _, x := range v {
+				sum += x
+			}
+			own, ownAvg = strconv.FormatFloat(slices.Max(v), 'f', 2, 64), strconv.FormatFloat(sum/float64(len(v)), 'f', 2, 64)
+		}
 		app := map[string]string{}
 		if all, _ := filepath.Glob(filepath.Join(dir, "judged-entry-*")); len(all) > 0 {
 			found, err := readResults(filepath.Join(slices.Max(all), "entry-checks.jsonl"))
@@ -172,7 +186,8 @@ func (l *launcher) entries() (rows [][]string, bad []error, err error) {
 		}
 		f := func(v float64, digits int) string { return strconv.FormatFloat(v, 'f', digits, 64) }
 		rows = append(rows, []string{r.Task, r.Model, r.Effort, r.Language, strconv.Itoa(r.Repeat), r.Node, s.ID, f(st.Used.Seconds(), 0), f(cpu, 2), f(peak, 2),
-			app["app_mib"], app["app_s"], strconv.FormatInt(max(0, code.Added), 10), f(share, 1), strconv.FormatInt(tokens.Total.Input(), 10), strconv.FormatUint(killed, 10), strconv.Itoa(used.Helpers)})
+			app["app_mib"], app["app_s"], strconv.FormatInt(max(0, code.Added), 10), f(share, 1), strconv.FormatInt(tokens.Total.Input(), 10), strconv.FormatUint(killed, 10), strconv.Itoa(used.Helpers),
+			own, ownAvg, app["app_avg_mib"], app["app_own_mib"], app["app_own_avg_mib"]})
 	}
 	return rows, bad, nil
 }
@@ -203,6 +218,47 @@ func traced(path string) (cpu, peak float64, killed uint64, err error) {
 		last, kills, peak = now, v.OOMKills, max(peak, float64(v.PeakBytes)/(1<<20))
 	}
 	return
+}
+
+// held reads what the sandbox held in MiB, without file cache that can go at once, each
+// time the clock looked. That is every few minutes while the lead works. The trace has
+// a sample every second, but only with the cache.
+func held(path string) (mib []float64, err error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for t := tar.NewReader(z); ; {
+		h, err := t.Next()
+		if err == io.EOF {
+			return mib, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if filepath.Base(h.Name) != "clock.jsonl" {
+			continue
+		}
+		in := bufio.NewScanner(t)
+		in.Buffer(nil, 1<<20)
+		for in.Scan() {
+			var v struct{ Container struct{ Memory uint64 } }
+			if json.Unmarshal(in.Bytes(), &v) == nil && v.Container.Memory > 0 {
+				mib = append(mib, float64(v.Container.Memory)/(1<<20))
+			}
+		}
+		if err := in.Err(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
 }
 
 func median(v []int) float64 {

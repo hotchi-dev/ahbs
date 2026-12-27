@@ -72,14 +72,14 @@ func byModel(t *testing.T) string {
  "details":[{"title":"Design","points":["Made-up numbers."]}]}`)
 	rng := rand.New(rand.NewPCG(3, 4))
 	var b strings.Builder
-	b.WriteString("program,model,effort,language,rating,outcome,wall_min,cpu_s,container_mib,peak_1s,peak_10s,peak_60s,cores_avg,app_mib,lines,test_pct,input_tokens,oom_kills,helpers,app_s,repeat,machine,cached_tokens,output_tokens,helper_tokens,cost_usd\n")
+	b.WriteString("program,model,effort,language,rating,outcome,wall_min,cpu_s,container_mib,peak_1s,peak_10s,peak_60s,cores_avg,app_mib,lines,test_pct,input_tokens,oom_kills,helpers,app_s,repeat,machine,cached_tokens,output_tokens,helper_tokens,cost_usd,container_avg_mib,container_own_mib,container_own_avg_mib,app_avg_mib,app_own_mib,app_own_avg_mib\n")
 	for k := range 2 * 3 * 3 * 4 { // program, language, run, model
 		p, i, run := []string{"backend", "route"}[k/36], k%4, k/4%3+1
 		m := []string{"a", "o", "s", "n"}[i]
 		l := [][]string{{"go", "python", "rust"}, {"typescript", "rust", "python"}}[k/36][k/12%3]
 		f := .7 + .6*rng.Float64()
-		fmt.Fprintf(&b, "%s,%s,high,%s,%.1f,%s,%.1f,%.1f,%.1f,5.5,3,2,0.5,%.1f,%.0f,%.1f,%.0f,0,2,%.2f,%d,m1,%.0f,%.0f,%.0f,%.2f\n", p, m, l,
-			80-7*float64(i)+3*f, []string{"finished", "open", "failed"}[rng.IntN(3)], 150*f, 1500*f, 3000*f, 40*f, 9000*f, 25*f, 2e7*f, 2*f, run, 1.8e7*f, 2e5*f, 4e6*f, 12*f)
+		fmt.Fprintf(&b, "%s,%s,high,%s,%.1f,%s,%.1f,%.1f,%.1f,5.5,3,2,0.5,%.1f,%.0f,%.1f,%.0f,0,2,%.2f,%d,m1,%.0f,%.0f,%.0f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f\n", p, m, l,
+			80-7*float64(i)+3*f, []string{"finished", "open", "failed"}[rng.IntN(3)], 150*f, 1500*f, 3000*f, 40*f, 9000*f, 25*f, 2e7*f, 2*f, run, 1.8e7*f, 2e5*f, 4e6*f, 12*f, 2600*f, 2100*f, 1400*f, 30*f, 35*f, 25*f)
 	}
 	write(t, filepath.Join(dir, "runs.csv"), b.String())
 	return dir
@@ -133,10 +133,24 @@ func TestDrawThenCheckThenTamper(t *testing.T) {
 			if err := check(load(t, dir), dir, pdf); err != nil {
 				t.Fatal(err)
 			}
-			for column, value := range map[string]string{"rating": "61.7", "container_mib": "1234", "lines": "4321"} {
+			page := filepath.Join(dir, "study.html")
+			if err := web(load(t, dir), dir, page); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkWeb(load(t, dir), dir, page); err != nil {
+				t.Fatal(err)
+			}
+			tamper := map[string]string{"rating": "61.7", "container_mib": "3456", "lines": "4321"}
+			if name == "by model" {
+				tamper["container_avg_mib"], tamper["container_own_mib"], tamper["app_own_avg_mib"] = "1111", "1500", "19.9"
+			}
+			for column, value := range tamper {
 				bad := copyOf(t, dir, func(r [][]string) { set(r, 5, column, value) })
 				if err := check(load(t, bad), bad, pdf); err == nil || !strings.Contains(err.Error(), "has no row") {
 					t.Errorf("a changed %s was not noticed: %v", column, err)
+				}
+				if err := checkWeb(load(t, bad), bad, page); err == nil || !strings.Contains(err.Error(), "study.html has "+column) {
+					t.Errorf("a changed %s was not noticed in the page: %v", column, err)
 				}
 			}
 		})
@@ -160,6 +174,74 @@ func TestMachinesAndSets(t *testing.T) {
 	})
 	if deck := load(t, split).EffectsDeck(); !strings.Contains(deck, "18 matched sets of four") || !strings.Contains(deck, "12 (backend) and 8 (simulator)") {
 		t.Error(deck)
+	}
+}
+
+// The page is one file that loads nothing, and text in the data stays text.
+func TestWebPage(t *testing.T) {
+	dir := byModel(t)
+	write(t, filepath.Join(dir, "courses.json"), `{"route/a/high/rust/1":{"step":1,"memory":[100,200],"top":[150,250],"cores":[1,2],"waits":[[1,1]]}}`)
+	s := load(t, dir)
+	page := filepath.Join(dir, "study.html")
+	s.Details[0].Points = []string{`</script><script>alert(1)</script>`}
+	if err := web(s, dir, page); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(page)
+	if strings.Contains(string(b), "alert(1)</script>") || !strings.Contains(string(b), `"route/a/high/rust/1":{"step":1`) {
+		t.Error("the data ends its own element, or a run's course is missing")
+	}
+	if err := checkWeb(s, dir, page); err != nil {
+		t.Error(err)
+	}
+	s.Forbid = []string{"secret-host"}
+	for what, point := range map[string]string{"a forbidden name": "on secret-host", "an address": "at 10.1.2.3"} {
+		s.Details[0].Points = []string{point}
+		if err := web(s, dir, page); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkWeb(s, dir, page); err == nil {
+			t.Errorf("the page got through with %s", what)
+		}
+	}
+	os.WriteFile(page, append(b, `<img src="https://example.com/x.png">`...), 0o644)
+	if err := checkWeb(s, dir, page); err == nil || !strings.Contains(err.Error(), "loads something") {
+		t.Errorf("a page that loads something was accepted: %v", err)
+	}
+}
+
+// An average cannot be above the highest. A study without these columns stays as it was.
+func TestMemoryIsOptionalAndPlausible(t *testing.T) {
+	dir := byModel(t)
+	bad := copyOf(t, dir, func(r [][]string) { set(r, 4, "container_own_avg_mib", "2990") })
+	if _, err := study.Load(bad); err == nil || !strings.Contains(err.Error(), "above the highest") {
+		t.Errorf("an average above the highest was accepted: %v", err)
+	}
+	gone := copyOf(t, dir, func(r [][]string) {
+		set(r, 4, "app_avg_mib", "")
+		set(r, 4, "app_own_mib", "")
+		set(r, 4, "app_own_avg_mib", "")
+		set(r, 4, "app_mib", "")
+	})
+	pdf := filepath.Join(gone, "study.pdf")
+	if err := draw(load(t, gone), pdf); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(load(t, gone), gone, pdf); err != nil {
+		t.Errorf("an app that was not measured: %v", err)
+	}
+	without := copyOf(t, dir, func(r [][]string) {
+		for i := range r {
+			r[i] = r[i][:len(r[i])-6]
+		}
+	})
+	pdf = filepath.Join(without, "study.pdf")
+	s := load(t, without)
+	if err := draw(s, pdf); err != nil || s.HasMemory || s.Pages() != 12-1 {
+		t.Errorf("%v, %d pages", err, s.Pages())
+	}
+	if err := check(s, without, pdf); err != nil {
+		t.Error(err)
 	}
 }
 

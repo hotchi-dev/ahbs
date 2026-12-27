@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Hackathon study PDF. Usage:
-#   study.sh render DIR             draw DIR/study.pdf and DIR/pages/*.png, then check them
+#   study.sh render DIR             draw DIR/study.pdf, DIR/pages/*.png and the web page DIR/study.html, then check them
 #   study.sh check DIR              check an existing DIR/study.pdf
 #   study.sh round RESULTS DIR      read what `launch scores` left in RESULTS into DIR/runs.csv
 #   study.sh peaks HOST ROOT DIR    read container traces under ROOT on HOST into DIR/container_peaks.csv
@@ -27,7 +27,7 @@ render)
   mkdir -p "$2/pages"
   rm -f "$2"/pages/page-*.png
   pdftoppm -r 190 -png "$2/study.pdf" "$2/pages/page"
-  echo "wrote $2/study.pdf and $2/pages/"
+  echo "wrote $2/study.pdf, $2/study.html and $2/pages/"
   ;;
 check)
   [[ $# -eq 2 ]] || usage
@@ -39,7 +39,7 @@ round)
   build gather
   "$tmp/gather" peaks "$2/sessions" >"$tmp/peaks.csv"
   mv "$tmp/peaks.csv" "$3/container_peaks.csv"
-  "$tmp/gather" collect -dir "$3" -entries "$2/entries.csv" -scores "$2/scores.csv" -cells "$2/cells.csv" -usage "$2/usage"
+  "$tmp/gather" collect -dir "$3" -entries "$2/entries.csv" -scores "$2/scores.csv" -cells "$2/cells.csv" -usage "$2/usage" -traces "$2/sessions"
   ;;
 peaks)
   [[ $# -eq 4 ]] || usage
